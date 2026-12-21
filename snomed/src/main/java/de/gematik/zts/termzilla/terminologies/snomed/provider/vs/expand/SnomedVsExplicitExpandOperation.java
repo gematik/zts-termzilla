@@ -65,8 +65,6 @@ import org.hl7.fhir.r4.model.ValueSet;
 import org.snomed.langauges.ecl.domain.refinement.Operator;
 import org.snomed.languages.scg.domain.model.Expression;
 
-// TODO: Doppelte Konzepte (z.B. bei 2 ECLs) aussortieren
-
 /**
  * Handles the expansion of SNOMED CT ValueSet include/exclude elements as part of the FHIR {@code
  * $expand} operation.
@@ -499,27 +497,19 @@ public class SnomedVsExplicitExpandOperation {
             // Verarbeiten von "concept"-Filtern
             processConceptFilter(
                 filter, system, releaseVersion, includeInactiveConcepts, filterResultSet);
-        case FILTER_PROPERTY_CONSTRAINT ->
-            // Verarbeitung von ECL - hier sind wir mit der aktuellen Version nur in der Lage einen
-            // sehr eingeschränkten Umfang der ECL zu unterstützen (<, <<, >, >>). Vermutlich reicht
-            // das aber.
+        case FILTER_PROPERTY_CONSTRAINT, PROPERTY_NAME_PARENT, PROPERTY_NAME_CHILD ->
             processConstraintFilter(
                 filter, system, releaseVersion, includeInactiveConcepts, filterResultSet);
         case "expressions" ->
             throw new InvalidRequestException(
                 "The given ValueSet definition includes a filter with an unsupported property (expressions). This is currently not supported by the SNOMED ValueSet Expansion.");
-        case PROPERTY_NAME_PARENT ->
-            processParentFilter(
-                filter, system, releaseVersion, includeInactiveConcepts, filterResultSet);
-        case PROPERTY_NAME_CHILD ->
-            processChildFilter(
-                filter, system, releaseVersion, includeInactiveConcepts, filterResultSet);
         default ->
             throw new InvalidRequestException(
                 "The given ValueSet definition includes a filter with an unsupported property. This is currently not supported by the SNOMED ValueSet Expansion.");
       }
 
-      // Zusammenführen der Ergebnisse aus den einzelnen Filtern
+      // Filters within an include are intersected. The final sorted set also deduplicates
+      // overlapping results by system, version and code.
       if (includeResultSet == null) {
         // Das ist der erste Filter, den wir verarbeiten. Wir übernehmen einfach die Ergebnisse
         includeResultSet = filterResultSet;
@@ -602,9 +592,10 @@ public class SnomedVsExplicitExpandOperation {
               filterResultSet);
       case "descendent-of" ->
           processConceptFilterDescendentOf(
-              value, includeElementSystem, releaseVersion, filterResultSet);
+              value, includeElementSystem, releaseVersion, includeInactiveConcepts, filterResultSet);
       case "in" ->
-          processConceptFilterIn(value, includeElementSystem, releaseVersion, filterResultSet);
+          processConceptFilterIn(
+              value, includeElementSystem, releaseVersion, includeInactiveConcepts, filterResultSet);
       default ->
           throw new InvalidRequestException(
               "The given ValueSet definition includes a filter with an unsupported property/operation combination.");
@@ -626,14 +617,8 @@ public class SnomedVsExplicitExpandOperation {
         // Case 1: requested concept exists and is active. Resolve descendants-or-self.
         for (String concept :
             snomed.getSnomedGraph().getAllDescendantsOrSelf(value, releaseVersion)) {
-          ConceptBaseInfo conceptBaseInfo =
-              ConceptBaseInfo.builder()
-                  .system(includeElementSystem)
-                  .version(releaseVersion.getFhirVersion())
-                  .code(concept)
-                  .active(true)
-                  .build();
-          filterResultSet.add(conceptBaseInfo);
+          addConceptIfIncluded(
+              concept, includeElementSystem, releaseVersion, includeInactiveConcepts, filterResultSet);
         }
       } else if (includeInactiveConcepts) {
         // Case 2: requested concept exists but is inactive.
@@ -658,6 +643,7 @@ public class SnomedVsExplicitExpandOperation {
       String value,
       String includeElementSystem,
       SnomedReleaseVersion releaseVersion,
+      boolean includeInactiveConcepts,
       Set<ConceptBaseInfo> filterResultSet) {
 
     // We need to verify whether the requested concept exists and is active.
@@ -666,14 +652,8 @@ public class SnomedVsExplicitExpandOperation {
       if (snomed.isConceptActive(value, releaseVersion)) {
         // Case 1: requested concept exists and is active. Resolve descendants only.
         for (String concept : snomed.getSnomedGraph().getAllDescendants(value, releaseVersion)) {
-          ConceptBaseInfo conceptBaseInfo =
-              ConceptBaseInfo.builder()
-                  .system(includeElementSystem)
-                  .version(releaseVersion.getFhirVersion())
-                  .code(concept)
-                  .active(true)
-                  .build();
-          filterResultSet.add(conceptBaseInfo);
+          addConceptIfIncluded(
+              concept, includeElementSystem, releaseVersion, includeInactiveConcepts, filterResultSet);
         }
       } else {
         // Case 2: requested concept exists but is inactive.
@@ -692,6 +672,7 @@ public class SnomedVsExplicitExpandOperation {
       String value,
       String includeElementSystem,
       SnomedReleaseVersion releaseVersion,
+      boolean includeInactiveConcepts,
       Set<ConceptBaseInfo> filterResultSet) {
 
     // Select a set of concepts based on their membership of a SNOMED CT reference set
@@ -707,14 +688,12 @@ public class SnomedVsExplicitExpandOperation {
                   + "FHIR-Concepts.");
         }
 
-        ConceptBaseInfo conceptBaseInfo =
-            ConceptBaseInfo.builder()
-                .system(includeElementSystem)
-                .version(releaseVersion.getFhirVersion())
-                .code(concept.getReferencedComponentId())
-                .active(true)
-                .build();
-        filterResultSet.add(conceptBaseInfo);
+        addConceptIfIncluded(
+            concept.getReferencedComponentId(),
+            includeElementSystem,
+            releaseVersion,
+            includeInactiveConcepts,
+            filterResultSet);
       }
     } catch (UnknownRefsetException _) {
       throw new InvalidRequestException(
@@ -722,20 +701,7 @@ public class SnomedVsExplicitExpandOperation {
     }
   }
 
-  /**
-   * Processes a {@code constraint} filter using SNOMED CT Expression Constraint Language (ECL).
-   *
-   * <p>Only the {@code =} operator is supported for constraint filters.
-   *
-   * @param filter the filter component containing the ECL expression as value
-   * @param includeElementSystem the system URI for the result concepts
-   * @param releaseVersion the SNOMED CT release version to use
-   * @param includeInactiveConcepts whether to include inactive concepts
-   * @param filterResultSet set to collect matching concepts
-   * @throws InvalidRequestException if the operator is not {@code =} or the ECL expression is
-   *     invalid
-   */
-  @SuppressWarnings("java:S1172") // will be used once imlpemented
+  /** Resolves a constraint, parent (childOf), or child (parentOf) filter using ECL. */
   private void processConstraintFilter(
       ValueSet.ConceptSetFilterComponent filter,
       String includeElementSystem,
@@ -743,134 +709,46 @@ public class SnomedVsExplicitExpandOperation {
       boolean includeInactiveConcepts,
       Set<ConceptBaseInfo> filterResultSet) {
 
-    String value = filter.getValue();
-    String op = filter.getOp().toCode();
-
-    // We only support the '=' operator for constraints (cp.
-    // https://hl7.org/fhir/R4/snomedct.html#4.3.1.0.8.3)
-    if (!op.equals("=")) {
+    if (!"=".equals(filter.getOp().toCode())) {
       throw new InvalidRequestException(
           "The given ValueSet definition includes a filter with an unsupported property/operation combination.");
     }
 
+    String constraint =
+        switch (filter.getProperty()) {
+          case PROPERTY_NAME_PARENT -> Operator.childof.getText() + filter.getValue();
+          case PROPERTY_NAME_CHILD -> Operator.parentof.getText() + filter.getValue();
+          default -> filter.getValue();
+        };
     try {
-      // Validate Expression
-      for (String concept : snomed.resolveExpressionConstraint(value, releaseVersion)) {
-        ConceptBaseInfo conceptBaseInfo =
-            ConceptBaseInfo.builder()
-                .system(includeElementSystem)
-                .version(releaseVersion.getFhirVersion())
-                .code(concept)
-                .active(true)
-                .build();
-        filterResultSet.add(conceptBaseInfo);
+      for (String conceptId : snomed.resolveExpressionConstraint(constraint, releaseVersion)) {
+        addConceptIfIncluded(
+            conceptId, includeElementSystem, releaseVersion, includeInactiveConcepts, filterResultSet);
       }
     } catch (SimpleExpressionConstraintException e) {
       throw new InvalidRequestException(e.getMessage());
     }
   }
 
-  /**
-   * Processes a {@code parent} filter to select direct parent concepts.
-   *
-   * <p>Internally converts the filter to an ECL constraint using the {@code <!} (childOf) operator.
-   * Only the {@code =} operator is supported.
-   *
-   * @param filter the filter component containing the child concept code as value
-   * @param includeElementSystem the system URI for the result concepts
-   * @param releaseVersion the SNOMED CT release version to use
-   * @param includeInactiveConcepts whether to include inactive concepts
-   * @param filterResultSet set to collect matching parent concepts
-   * @throws InvalidRequestException if the operator is not {@code =} or the constraint resolution
-   *     fails
-   */
-  @SuppressWarnings("java:S1172") // will be used once imlpemented
-  private void processParentFilter(
-      ValueSet.ConceptSetFilterComponent filter,
-      String includeElementSystem,
+  private void addConceptIfIncluded(
+      String conceptId,
+      String system,
       SnomedReleaseVersion releaseVersion,
       boolean includeInactiveConcepts,
-      Set<ConceptBaseInfo> filterResultSet) {
-
-    String value = filter.getValue();
-    String op = filter.getOp().toCode();
-
-    // Bei 'parent' unterstützen wir nur den '=' Operator
-    if (!op.equals("=")) {
-      throw new InvalidRequestException(
-          "The given ValueSet definition includes a filter with an unsupported property/operation combination.");
-    }
-
+      Set<ConceptBaseInfo> result) {
     try {
-
-      // Umwandeln des 'parent'-Filters in einen 'constraint'-Filter ('<!' childOf)
-      value = Operator.childof.getText() + value;
-
-      // Auflösen des Constraints
-      for (String concept : snomed.resolveExpressionConstraint(value, releaseVersion)) {
-        ConceptBaseInfo conceptBaseInfo =
+      boolean active = snomed.isConceptActive(conceptId, releaseVersion);
+      if (active || includeInactiveConcepts) {
+        result.add(
             ConceptBaseInfo.builder()
-                .system(includeElementSystem)
+                .system(system)
                 .version(releaseVersion.getFhirVersion())
-                .code(concept)
-                .active(true)
-                .build();
-        filterResultSet.add(conceptBaseInfo);
+                .code(conceptId)
+                .active(active)
+                .build());
       }
-    } catch (SimpleExpressionConstraintException e) {
-      throw new InvalidRequestException(e.getMessage());
-    }
-  }
-
-  /**
-   * Processes a {@code child} filter to select direct child concepts.
-   *
-   * <p>Internally converts the filter to an ECL constraint using the {@code >!} (parentOf)
-   * operator. Only the {@code =} operator is supported.
-   *
-   * @param filter the filter component containing the parent concept code as value
-   * @param includeElementSystem the system URI for the result concepts
-   * @param releaseVersion the SNOMED CT release version to use
-   * @param includeInactiveConcepts whether to include inactive concepts
-   * @param filterResultSet set to collect matching child concepts
-   * @throws InvalidRequestException if the operator is not {@code =} or the constraint resolution
-   *     fails
-   */
-  @SuppressWarnings("java:S1172") // will be used once imlpemented
-  private void processChildFilter(
-      ValueSet.ConceptSetFilterComponent filter,
-      String includeElementSystem,
-      SnomedReleaseVersion releaseVersion,
-      boolean includeInactiveConcepts,
-      Set<ConceptBaseInfo> filterResultSet) {
-
-    String value = filter.getValue();
-    String op = filter.getOp().toCode();
-
-    // Bei 'parent' unterstützen wir nur den '=' Operator
-    if (!op.equals("=")) {
-      throw new InvalidRequestException(
-          "The given ValueSet definition includes a filter with an unsupported property/operation combination.");
-    }
-
-    try {
-
-      // Umwandeln des 'child'-Filters in einen 'constraint'-Filter ('>!' parentOf)
-      value = Operator.parentof.getText() + value;
-
-      // Auflösen des Constraints
-      for (String concept : snomed.resolveExpressionConstraint(value, releaseVersion)) {
-        ConceptBaseInfo conceptBaseInfo =
-            ConceptBaseInfo.builder()
-                .system(includeElementSystem)
-                .version(releaseVersion.getFhirVersion())
-                .code(concept)
-                .active(true)
-                .build();
-        filterResultSet.add(conceptBaseInfo);
-      }
-    } catch (SimpleExpressionConstraintException e) {
-      throw new InvalidRequestException(e.getMessage());
+    } catch (UnknownConceptException e) {
+      throw new InvalidRequestException(e.getMessage(), e);
     }
   }
 
@@ -908,9 +786,10 @@ public class SnomedVsExplicitExpandOperation {
     expansionContainsComponent.setVersion(conceptBaseInfo.getVersion());
     expansionContainsComponent.setCode(conceptBaseInfo.getCode());
 
-    // TODO: überlegen, ob wir diese Informationen überhaupt setzen wollen, wenn sie gar nicht
-    // angefordert wurde
-    expansionContainsComponent.setInactive(!conceptBaseInfo.isActive());
+    // FHIR R4 recommends populating contains.inactive only for inactive concepts.
+    if (!conceptBaseInfo.isActive()) {
+      expansionContainsComponent.setInactive(true);
+    }
 
     // Bestimmen der zu nutzenden SNOMED-Version auf Grundlage der FHIR-Version, die in
     // conceptBaseInfo angegeben ist
@@ -936,11 +815,8 @@ public class SnomedVsExplicitExpandOperation {
       designationManager.collectDesignationsFromSnomedConcept(concept);
 
       // Setzen des Displays auf Grundlage des Konzeptes
-      SnomedDesignation displayDesignation =
-          designationManager.getDisplay(languageSelectionParameter);
-      if (displayDesignation != null) {
-        expansionContainsComponent.setDisplay(displayDesignation.getValue());
-      }
+      setDisplayFromDesignations(
+          expansionContainsComponent, designationManager, languageSelectionParameter);
 
     } catch (UnknownConceptException e) {
       // Auch hier müssen wir den Fall berücksichtigen, dass es sich um eine Expression handelt
@@ -964,11 +840,8 @@ public class SnomedVsExplicitExpandOperation {
             expression, releaseVersion, snomedTerminologyManager);
 
         // Setzen des Displays auf Grundlage der Expression
-        SnomedDesignation displayDesignation =
-            designationManager.getDisplay(languageSelectionParameter);
-        if (displayDesignation != null) {
-          expansionContainsComponent.setDisplay(displayDesignation.getValue());
-        }
+        setDisplayFromDesignations(
+            expansionContainsComponent, designationManager, languageSelectionParameter);
 
       } catch (InvalidRequestException ex) {
         throw ex;
@@ -978,8 +851,6 @@ public class SnomedVsExplicitExpandOperation {
                 + e.getMessage());
       }
     }
-
-    // TODO: Diskussion -> Übernahme der in der ValueSet-Definition angegebenen Extensions
 
     // Setzen der Designations, falls gewünscht
     if (includeDesignations) {
@@ -1029,6 +900,19 @@ public class SnomedVsExplicitExpandOperation {
 
     components.clear();
     components.addAll(deduplicatedComponents);
+  }
+
+  private static void setDisplayFromDesignations(
+      ValueSet.ValueSetExpansionContainsComponent expansionContainsComponent,
+      SnomedDesignationManager designationManager,
+      LanguageSelectionParameter languageSelectionParameter) {
+
+    SnomedDesignation displayDesignation =
+        designationManager.getDisplay(languageSelectionParameter);
+
+    if (displayDesignation != null) {
+      expansionContainsComponent.setDisplay(displayDesignation.getValue());
+    }
   }
 
   private static boolean matchesFilter(String system, SnomedConcept concept, String filter) {

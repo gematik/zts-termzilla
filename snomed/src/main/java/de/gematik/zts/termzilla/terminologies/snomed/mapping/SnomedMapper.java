@@ -27,7 +27,6 @@ import de.gematik.zts.termzilla.terminologies.snomed.memory.rfmodel.refset.metad
 import de.gematik.zts.termzilla.terminologies.snomed.memory.rfmodel.terminology.Concept;
 import de.gematik.zts.termzilla.terminologies.snomed.memory.rfmodel.terminology.Description;
 import de.gematik.zts.termzilla.terminologies.snomed.model.SnomedConcept;
-import de.gematik.zts.termzilla.terminologies.snomed.model.DisplayTermSelector;
 import de.gematik.zts.termzilla.terminologies.snomed.model.SnomedConceptDescription;
 import de.gematik.zts.termzilla.terminologies.snomed.model.SnomedLanguage;
 import de.gematik.zts.termzilla.terminologies.snomed.scg.MrcmAttributeDomainRule;
@@ -47,8 +46,7 @@ import java.util.List;
  * effectiveTime} is {@code long} vs. {@code String}, {@code active} is {@code boolean} vs. {@code
  * String} (MRCM rules), and field names differ (e.g. {@code refsetId} vs. {@code refsetIdField}).
  *
- * <p>All methods are stateless and static, consistent with {@link
- * DisplayTermSelector}.
+ * <p>All methods are stateless and static.
  */
 public final class SnomedMapper {
 

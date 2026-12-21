@@ -26,6 +26,7 @@ import static de.gematik.zts.termzilla.terminologies.snomed.scg.DemisScgProcesso
 import static de.gematik.zts.termzilla.terminologies.snomed.scg.DemisScgProcessorTestDataHelper.domainRule;
 import static de.gematik.zts.termzilla.terminologies.snomed.scg.DemisScgProcessorTestDataHelper.nestedExpressionValue;
 import static de.gematik.zts.termzilla.terminologies.snomed.testutil.SnomedTestData.defaultCoreVersion;
+import static de.gematik.zts.termzilla.terminologies.snomed.testutil.SnomedTestData.defaultGermanVersion;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -33,9 +34,12 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import de.gematik.zts.termzilla.terminologies.snomed.Snomed;
+import de.gematik.zts.termzilla.terminologies.snomed.SnomedConstants;
+import de.gematik.zts.termzilla.terminologies.snomed.SnomedDesignationTestDataBuilder;
 import de.gematik.zts.termzilla.terminologies.snomed.exceptions.RuleValidationException;
 import de.gematik.zts.termzilla.terminologies.snomed.model.SnomedConcept;
 import de.gematik.zts.termzilla.terminologies.snomed.model.SnomedReleaseVersion;
+import de.gematik.zts.termzilla.terminologies.snomed.model.SnomedReleaseVersionConstants;
 import de.gematik.zts.termzilla.terminologies.snomed.service.MrcmRuleService;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -222,6 +226,43 @@ class DemisSCGProcessorTest {
   @Nested
   @DisplayName("toTermString")
   class ToTermStringTest {
+
+    @Test
+    void shouldPreferGermanSynonymAndFallBackToEnglish() throws Exception {
+      releaseVersion = defaultGermanVersion();
+      DemisSCGProcessor processor = newProcessorWithDomainRules(Set.of());
+      SnomedConcept concept = conceptWithDisplay("English term");
+      var german =
+          SnomedDesignationTestDataBuilder.createDescription(
+              "de", SnomedConstants.SC_SYNONYM, "Deutscher Begriff");
+      german
+          .getLanguageList()
+          .add(
+              SnomedDesignationTestDataBuilder.createLanguage(
+                  SnomedReleaseVersionConstants.SNOMED_GERMANY_EDITION_MODULEID,
+                  SnomedReleaseVersionConstants.DE_DE,
+                  SnomedConstants.SC_PREFERRED));
+      concept.getSnomedConceptDescriptionList().add(german);
+      when(snomed.getSnomedConceptWithDescription("100001", releaseVersion, false))
+          .thenReturn(concept);
+      stubTerm("100002", "English fallback");
+      Expression expression = mock(Expression.class);
+      when(expression.getFocusConcepts()).thenReturn(List.of("100001", "100002"));
+
+      assertThat(processor.toTermString(expression, releaseVersion))
+          .isEqualTo("100001 | Deutscher Begriff | + 100002 | English fallback |");
+    }
+
+    @Test
+    void shouldOmitTermWhenNoPreferredDesignationExists() throws Exception {
+      DemisSCGProcessor processor = newProcessorWithDomainRules(Set.of());
+      when(snomed.getSnomedConceptWithDescription("100001", releaseVersion, false))
+          .thenReturn(new SnomedConcept());
+      Expression expression = mock(Expression.class);
+      when(expression.getFocusConcepts()).thenReturn(List.of("100001"));
+
+      assertThat(processor.toTermString(expression, releaseVersion)).isEqualTo("100001");
+    }
 
     @Test
     @DisplayName("should join multiple focus concepts with plus separator")
@@ -478,6 +519,53 @@ class DemisSCGProcessorTest {
       // THEN
       assertThat(result).containsExactly(matchingRule);
     }
+
+    @Test
+    @DisplayName("should throw when no domain rules are found in the refset")
+    void shouldThrowWhenNoDomainRulesAreFoundInRefset() throws Exception {
+      // GIVEN
+      DemisSCGProcessor processor = newProcessorWithDomainRules(Set.of());
+      stubTerm(ATTRIBUTE_ID, "Finding site");
+      when(mrcmRuleService.getMrcmAttributeDomainRules(releaseVersion, ATTRIBUTE_ID))
+          .thenReturn(Set.of());
+
+      // WHEN / THEN
+      assertThatThrownBy(
+              () ->
+                  invokeApplicableDomainRules(
+                      processor, ATTRIBUTE_ID, Set.of(DOMAIN_ID), releaseVersion))
+          .isInstanceOf(RuleValidationException.class)
+          .hasMessageContaining("im RefSet")
+          .hasMessageContaining(ATTRIBUTE_ID);
+    }
+
+    @Test
+    @DisplayName("should throw when no domain rules match the focus-concept domains")
+    void shouldThrowWhenNoDomainRulesMatchFocusConceptDomains(){
+      // GIVEN
+      DemisSCGProcessor processor = newProcessorWithDomainRules(Set.of());
+      MrcmAttributeDomainRule rule =
+          attributeDomainRule(
+              "domain-rule-1",
+              ATTRIBUTE_ID,
+              DOMAIN_ID,
+              "1",
+              "1..1",
+              "0..1",
+              "723596005",
+              "20240101");
+      when(mrcmRuleService.getMrcmAttributeDomainRules(releaseVersion, ATTRIBUTE_ID))
+          .thenReturn(Set.of(rule));
+
+      // WHEN / THEN
+      assertThatThrownBy(
+              () ->
+                  invokeApplicableDomainRules(
+                      processor, ATTRIBUTE_ID, Set.of("999999"), releaseVersion))
+          .isInstanceOf(RuleValidationException.class)
+          .hasMessageContaining("Fokuskonzept-Domänen")
+          .hasMessageContaining(ATTRIBUTE_ID);
+    }
   }
 
   @Nested
@@ -723,8 +811,15 @@ class DemisSCGProcessorTest {
             Set.class,
             SnomedReleaseVersion.class);
     method.setAccessible(true);
-    return (Set<MrcmAttributeDomainRule>)
-        method.invoke(processor, attributeId, applicableDomainConcepts, snomedReleaseVersion);
+    try {
+      return (Set<MrcmAttributeDomainRule>)
+          method.invoke(processor, attributeId, applicableDomainConcepts, snomedReleaseVersion);
+    } catch (InvocationTargetException e) {
+      if (e.getCause() instanceof Exception exception) {
+        throw exception;
+      }
+      throw e;
+    }
   }
 
   @SuppressWarnings("unchecked")

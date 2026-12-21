@@ -23,6 +23,7 @@ package de.gematik.zts.termzilla.terminologies.snomed.provider.vs.expand;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
@@ -74,6 +75,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
@@ -880,6 +882,8 @@ class SnomedVsExplicitExpandOperationTest {
       ValueSet.ConceptSetComponent includeElement = createConstraintInclude("<<138875005");
       VsExpandPartResult vsExpandIncludeResult = new VsExpandPartResult();
 
+      when(snomed.isConceptActive("100", defaultReleaseVersion)).thenReturn(true);
+      when(snomed.isConceptActive("200", defaultReleaseVersion)).thenReturn(true);
       when(snomed.resolveExpressionConstraint("<<138875005", defaultReleaseVersion))
           .thenReturn(Set.of("100", "200"));
 
@@ -904,6 +908,9 @@ class SnomedVsExplicitExpandOperationTest {
       ValueSet.ConceptSetComponent includeElement = createConstraintInclude("first", "second");
       VsExpandPartResult vsExpandIncludeResult = new VsExpandPartResult();
 
+      when(snomed.isConceptActive("100", defaultReleaseVersion)).thenReturn(true);
+      when(snomed.isConceptActive("200", defaultReleaseVersion)).thenReturn(true);
+      when(snomed.isConceptActive("300", defaultReleaseVersion)).thenReturn(true);
       when(snomed.resolveExpressionConstraint("first", defaultReleaseVersion))
           .thenReturn(Set.of("100", "200"));
       when(snomed.resolveExpressionConstraint("second", defaultReleaseVersion))
@@ -924,12 +931,44 @@ class SnomedVsExplicitExpandOperationTest {
     }
 
     @Test
+    @DisplayName("Should deduplicate overlapping ECL includes and preserve inactive status")
+    void shouldDeduplicateOverlappingEclIncludes() throws Exception {
+      var first = createConstraintInclude("first");
+      var second = createConstraintInclude("second");
+      var result = new VsExpandPartResult();
+      when(snomed.resolveExpressionConstraint("first", defaultReleaseVersion))
+          .thenReturn(Set.of("100", "200"));
+      when(snomed.resolveExpressionConstraint("second", defaultReleaseVersion))
+          .thenReturn(Set.of("200", "300"));
+      when(snomed.isConceptActive("100", defaultReleaseVersion)).thenReturn(true);
+      when(snomed.isConceptActive("200", defaultReleaseVersion)).thenReturn(false);
+      when(snomed.isConceptActive("300", defaultReleaseVersion)).thenReturn(true);
+
+      expandOperation.expandIntensionalInclude(
+          first, defaultReleaseVersion, null, true, result.getConceptBaseInfos());
+      expandOperation.expandIntensionalInclude(
+          second, defaultReleaseVersion, null, true, result.getConceptBaseInfos());
+
+      assertThat(result.getConceptBaseInfos())
+          .extracting(ConceptBaseInfo::getCode, ConceptBaseInfo::isActive)
+          .containsExactly(tuple("100", true), tuple("200", false), tuple("300", true));
+
+      result.getConceptBaseInfos().clear();
+      expandOperation.expandIntensionalInclude(
+          first, defaultReleaseVersion, null, false, result.getConceptBaseInfos());
+      assertThat(result.getConceptBaseInfos())
+          .extracting(ConceptBaseInfo::getCode).containsExactly("100");
+    }
+
+    @Test
     @DisplayName("Should apply result filter to intensional include result")
     void shouldApplyResultFilterToIntensionalIncludeResult() throws Exception {
       // GIVEN
       ValueSet.ConceptSetComponent includeElement = createConstraintInclude("<<138875005");
       VsExpandPartResult vsExpandIncludeResult = new VsExpandPartResult();
 
+      when(snomed.isConceptActive("100", defaultReleaseVersion)).thenReturn(true);
+      when(snomed.isConceptActive("200", defaultReleaseVersion)).thenReturn(true);
       when(snomed.resolveExpressionConstraint("<<138875005", defaultReleaseVersion))
           .thenReturn(Set.of("100", "200"));
       when(snomed.getSnomedConceptWithDescription("100", defaultReleaseVersion, true))
@@ -982,6 +1021,7 @@ class SnomedVsExplicitExpandOperationTest {
       VsExpandPartResult vsExpandIncludeResult = new VsExpandPartResult();
 
       when(snomed.isConceptActive("100", defaultReleaseVersion)).thenReturn(true);
+      when(snomed.isConceptActive("101", defaultReleaseVersion)).thenReturn(true);
       when(snomedGraphRepresentation.getAllDescendantsOrSelf("100", defaultReleaseVersion))
           .thenReturn(Set.of("100", "101"));
 
@@ -1008,6 +1048,8 @@ class SnomedVsExplicitExpandOperationTest {
       VsExpandPartResult vsExpandIncludeResult = new VsExpandPartResult();
 
       when(snomed.isConceptActive("100", defaultReleaseVersion)).thenReturn(true);
+      when(snomed.isConceptActive("101", defaultReleaseVersion)).thenReturn(true);
+      when(snomed.isConceptActive("102", defaultReleaseVersion)).thenReturn(true);
       when(snomedGraphRepresentation.getAllDescendants("100", defaultReleaseVersion))
           .thenReturn(Set.of("101", "102"));
 
@@ -1025,31 +1067,38 @@ class SnomedVsExplicitExpandOperationTest {
           .containsExactlyInAnyOrder("101", "102");
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     @DisplayName("Should resolve concepts for concept in filter using refset members")
-    void shouldResolveConceptsForConceptInFilterUsingRefsetMembers() throws Exception {
+    void shouldResolveConceptsForConceptInFilterUsingRefsetMembers(boolean includeInactive) throws Exception {
       // GIVEN
       ValueSet.ConceptSetComponent includeElement =
           createFilterInclude("concept", ValueSet.FilterOperator.IN, "refset-1");
       VsExpandPartResult vsExpandIncludeResult = new VsExpandPartResult();
       RefSet refSetMember = mock(RefSet.class);
+      RefSet inactiveConceptMember = mock(RefSet.class);
 
       when(refSetMember.getReferencedComponentId()).thenReturn("999");
+      when(snomed.isConceptActive("999", defaultReleaseVersion)).thenReturn(true);
+      when(inactiveConceptMember.getReferencedComponentId()).thenReturn("888");
+      when(snomed.isConceptActive("888", defaultReleaseVersion)).thenReturn(false);
       when(snomedInMemoryRepresentation.getRefSetList("refset-1", defaultReleaseVersion, false))
-          .thenReturn(List.of(refSetMember));
+          .thenReturn(List.of(refSetMember, inactiveConceptMember));
 
       // WHEN
       expandOperation.expandIntensionalInclude(
           includeElement,
           defaultReleaseVersion,
           null,
-          false,
+          includeInactive,
           vsExpandIncludeResult.getConceptBaseInfos());
 
       // THEN
       assertThat(vsExpandIncludeResult.getConceptBaseInfos())
-          .extracting(ConceptBaseInfo::getCode)
-          .containsExactly("999");
+          .extracting(ConceptBaseInfo::getCode, ConceptBaseInfo::isActive)
+          .containsExactlyElementsOf(
+              includeInactive ? List.of(tuple("888", false), tuple("999", true))
+                  : List.of(tuple("999", true)));
     }
 
     @Test
@@ -1060,6 +1109,7 @@ class SnomedVsExplicitExpandOperationTest {
           createFilterInclude("parent", ValueSet.FilterOperator.EQUAL, "200");
       VsExpandPartResult vsExpandIncludeResult = new VsExpandPartResult();
 
+      when(snomed.isConceptActive("100", defaultReleaseVersion)).thenReturn(true);
       when(snomed.resolveExpressionConstraint("<!200", defaultReleaseVersion))
           .thenReturn(Set.of("100"));
 
@@ -1085,6 +1135,7 @@ class SnomedVsExplicitExpandOperationTest {
           createFilterInclude("child", ValueSet.FilterOperator.EQUAL, "200");
       VsExpandPartResult vsExpandIncludeResult = new VsExpandPartResult();
 
+      when(snomed.isConceptActive("300", defaultReleaseVersion)).thenReturn(true);
       when(snomed.resolveExpressionConstraint(">!200", defaultReleaseVersion))
           .thenReturn(Set.of("300"));
 
@@ -1286,12 +1337,13 @@ class SnomedVsExplicitExpandOperationTest {
   @DisplayName("createExpansionContainsComponent Method Tests")
   class CreateExpansionContainsComponentTests {
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     @DisplayName("Should create expansion contains component for known concept")
-    void shouldCreateExpansionContainsComponentForKnownConcept() throws Exception {
+    void shouldCreateExpansionContainsComponentForKnownConcept(boolean active) throws Exception {
       // GIVEN
-      ConceptBaseInfo conceptBaseInfo = createConceptBaseInfo("123", false);
-      SnomedConcept snomedConcept = createSnomedConceptWithDisplay("123", true, "Clinical finding");
+      ConceptBaseInfo conceptBaseInfo = createConceptBaseInfo("123", active);
+      SnomedConcept snomedConcept = createSnomedConceptWithDisplay("123", active, "Clinical finding");
       VsExpandPartResult vsExpandPartResult = new VsExpandPartResult();
 
       when(snomed.getSnomedConceptWithDescription("123", defaultReleaseVersion, true))
@@ -1311,7 +1363,8 @@ class SnomedVsExplicitExpandOperationTest {
       assertThat(expansionContainsComponent.getVersion()).isEqualTo(TEST_VERSION);
       assertThat(expansionContainsComponent.getCode()).isEqualTo("123");
       assertThat(expansionContainsComponent.getDisplay()).isEqualTo("Clinical finding");
-      assertThat(expansionContainsComponent.getInactive()).isTrue();
+      assertThat(expansionContainsComponent.hasInactive()).isEqualTo(!active);
+      assertThat(expansionContainsComponent.getInactive()).isEqualTo(!active);
     }
 
     @Test
@@ -1344,7 +1397,7 @@ class SnomedVsExplicitExpandOperationTest {
       // THEN
       assertThat(expansionContainsComponent.getCode()).isEqualTo("normalized-expression");
       assertThat(expansionContainsComponent.getDisplay()).isEqualTo("Expression display");
-      assertThat(expansionContainsComponent.getInactive()).isFalse();
+      assertThat(expansionContainsComponent.hasInactive()).isFalse();
     }
 
     @Test

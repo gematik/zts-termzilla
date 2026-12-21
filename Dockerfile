@@ -1,4 +1,4 @@
-FROM gematik1/osadl-alpine-openjdk25-jre@sha256:f8b9183ed95b2d695729093887391fe30f77ff195724075ac48cb27c130f5a63
+FROM gematik1/osadl-alpine-openjdk25-jre@sha256:9403713bc55e83a58463baf18046d7d279e4586d4930742cd0c7bc28c6ccc9dc
 
 # Build the application
 WORKDIR /app

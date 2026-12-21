@@ -5,7 +5,7 @@
   <parent>
     <groupId>de.gematik.zts</groupId>
     <artifactId>termzilla</artifactId>
-    <version>1.1.1-b93</version>
+    <version>1.1.2-b104</version>
     <relativePath>../pom.xml</relativePath>
   </parent>
   <artifactId>termzilla-snomed</artifactId>
@@ -97,6 +97,12 @@
     <dependency>
       <groupId>org.mockito</groupId>
       <artifactId>mockito-junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+
+    <dependency>
+      <groupId>org.objenesis</groupId>
+      <artifactId>objenesis</artifactId>
       <scope>test</scope>
     </dependency>
 

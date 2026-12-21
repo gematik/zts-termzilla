@@ -2,6 +2,35 @@
 
 # Release Notes termzilla
 
+## Release 1.1.2 (2026-12)
+
+### changed
+
+- Previously hardcoded initial list capacities for SNOMED CT in-memory
+  data structures are now configurable (`snomed.memory.*`).
+  Default values remain unchanged
+- SNOMED CT SCG output now uses preferred synonyms in the edition's
+  default language, with English fallback. If no suitable designation
+  is available, only the concept ID is returned
+- SNOMED CT `$expand` now sets `expansion.contains.inactive`
+  only for inactive concepts
+- Updated libraries
+- Updated Docker Image
+
+### fixed
+
+- SNOMED CT `CodeSystem/$find-matches` now rejects empty property
+  codes and values with HTTP `400`
+- SNOMED CT `CodeSystem/$find-matches` now removes duplicate property
+  filters and consistently combines exact and possible matches
+- SNOMED CT `CodeSystem/$find-matches` now preserves both exact and
+  possible match information in `match.comment`
+- SNOMED CT `CodeSystem/$find-matches` no longer fails when a display
+  designation is missing
+- SNOMED CT `$expand` now correctly considers concept activity
+  and the requested activity filters for intensional expansions
+- Fixed an HTTP 400 error when querying SNOMED expressions with special characters
+
 ## Release 1.1.1 (2026-11)
 
 ### fixed

@@ -77,31 +77,36 @@ public class SnomedCodeSystemFindMatchesParameterValidator
   protected void validateProperty(Parameters.ParametersParameterComponent property) {
     super.validateProperty(property);
     validateNoSubProperty(property);
-    if (restrictedMode) {
-      failOnRestrictedProperty(property);
-    }
+    validatePropertyCode(property);
   }
 
   /**
-   * Throws an {@link InvalidRequestException} if the property filter refers to a property that is
-   * not available in restricted mode.
+   * Validates that the property code has a value and is permitted in the
+   * configured operating mode.
    *
-   * @param property a single {@code property} parameter (already validated by the base class)
-   * @throws InvalidRequestException if a restricted property is used
+   * @param property a single {@code property} parameter already validated by the base class
+   * @throws InvalidRequestException if the property code is missing or blank, or if the property
+   *     is not available in restricted mode
    */
-  private void failOnRestrictedProperty(Parameters.ParametersParameterComponent property) {
-    property.getPart().stream()
-        .filter(part -> part.getName().equals("code"))
-        .map(part -> ((CodeType) part.getValue()).getValue())
-        .filter(RESTRICTED_MODE_PROPERTIES::contains)
-        .findFirst()
-        .ifPresent(
-            code -> {
-              throw new InvalidRequestException(
-                  "The property '"
-                      + code
-                      + "' is not available, because SNOMED CT is provided in restricted mode.");
-            });
+  private void validatePropertyCode(Parameters.ParametersParameterComponent property) {
+    // The base validator guarantees exactly one code part of type CodeType.
+    String code = property.getPart().stream()
+            .filter(part -> "code".equals(part.getName()))
+            .map(part -> (CodeType) part.getValue())
+            .findFirst()
+            .orElseThrow()
+            .getValue();
+
+    if (code == null || code.isBlank()) {
+      throw new InvalidRequestException("Parameter 'property.code' must have a value");
+    }
+
+    if (restrictedMode && RESTRICTED_MODE_PROPERTIES.contains(code)) {
+      throw new InvalidRequestException(
+          "The property '"
+              + code
+              + "' is not available, because SNOMED CT is provided in restricted mode.");
+    }
   }
 
   /**

@@ -24,9 +24,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 /** Unit tests for the SNOMED {@link ConfigManager}. */
 @DisplayName("SNOMED ConfigManager")
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 class ConfigManagerTest {
 
   @Test
@@ -38,5 +41,30 @@ class ConfigManagerTest {
     // THEN
     assertThat(config.isRestrictedMode()).isTrue();
     assertThat(config.isExpressionProcessingEnabled()).isTrue();
+    assertThat(config.getMemoryEstimatedConcepts()).isEqualTo(800_000);
+    assertThat(config.getMemoryEstimatedDescriptions()).isEqualTo(4_000_000);
+    assertThat(config.getMemoryEstimatedLanguages()).isEqualTo(5_000_000);
+    assertThat(config.getMemoryEstimatedModuleDependencies()).isEqualTo(400);
+    assertThat(config.getMemoryEstimatedMrcmDomains()).isEqualTo(200);
+  }
+
+  @Test
+  @DisplayName("should allow overriding an initial list capacity")
+  void shouldOverrideInitialListCapacity() {
+    String key = "snomed.memory.estimatedConcepts";
+    String previousValue = System.getProperty(key);
+    try {
+      System.setProperty(key, "123");
+
+      SnomedConfigProperties config = new ConfigManager().getConfiguration();
+
+      assertThat(config.getMemoryEstimatedConcepts()).isEqualTo(123);
+    } finally {
+      if (previousValue == null) {
+        System.clearProperty(key);
+      } else {
+        System.setProperty(key, previousValue);
+      }
+    }
   }
 }

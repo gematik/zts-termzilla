@@ -30,7 +30,6 @@ import java.util.List;
 import java.util.Optional;
 import lombok.Getter;
 import lombok.Setter;
-import org.apache.commons.lang3.StringUtils;
 import org.hl7.fhir.instance.model.api.IBase;
 import org.hl7.fhir.instance.model.api.IBaseParameters;
 import org.hl7.fhir.r4.model.Coding;
@@ -99,28 +98,29 @@ public class CsFindMatchesResult {
       }
     }
 
-    // TODO, if both exist, exact and possible match, things get overritten, is this correct?
-    String comment = "";
+    StringBuilder comment = new StringBuilder();
 
     // ExactMatch-Parameter zur Info hinzufügen
     if (theMatch.getExactMatchList() != null && !theMatch.getExactMatchList().isEmpty()) {
-      comment = "Exact Matches: ";
+      comment.append("Exact Matches: ");
       for (PropertyValuePair exactMatch : theMatch.getExactMatchList()) {
-        comment += "(" + exactMatch.getCode() + "=" + exactMatch.getValue() + ") ";
+        comment.append("(").append(exactMatch.getCode()).append("=").append(exactMatch.getValue())
+            .append(") ");
       }
     }
 
-    // ExactMatch-Parameter zur Info hinzufügen
+    // PossibleMatch-Parameter zur Info hinzufügen
     if (theMatch.getPartialMatchList() != null && !theMatch.getPartialMatchList().isEmpty()) {
-      comment = "Possible Matches: ";
+      comment.append("Possible Matches: ");
       for (PropertyValuePair partialMatch : theMatch.getPartialMatchList()) {
-        comment += "(" + partialMatch.getCode() + "=" + partialMatch.getValue() + ") ";
+        comment.append("(").append(partialMatch.getCode()).append("=")
+            .append(partialMatch.getValue()).append(") ");
       }
     }
 
     // Comment-Parameter hinzufügen
-    if (StringUtils.isNotEmpty(comment)) {
-      ParametersUtil.addPartString(context, matchParam, "comment", comment.trim());
+    if (!comment.isEmpty()) {
+      ParametersUtil.addPartString(context, matchParam, "comment", comment.toString().trim());
     }
   }
 
