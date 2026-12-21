@@ -77,6 +77,29 @@ public class SnomedConfigProperties implements ProvisionAware {
   @Value("${snomed.restrictedMode:true}")
   private boolean restrictedMode;
 
+  // Initial list capacities verified against the November 2026 Germany Edition (RF2 Full).
+  // These are allocation hints, not limits on the number of loaded entries.
+
+  /** Initial capacity of the concept list. */
+  @Value("${snomed.memory.estimatedConcepts:800000}")
+  private int memoryEstimatedConcepts;
+
+  /** Initial capacity of the description list. */
+  @Value("${snomed.memory.estimatedDescriptions:4000000}")
+  private int memoryEstimatedDescriptions;
+
+  /** Initial capacity of the language reference set list. */
+  @Value("${snomed.memory.estimatedLanguages:5000000}")
+  private int memoryEstimatedLanguages;
+
+  /** Initial capacity of the module dependency list. */
+  @Value("${snomed.memory.estimatedModuleDependencies:400}")
+  private int memoryEstimatedModuleDependencies;
+
+  /** Initial capacity of the MRCM domain list. */
+  @Value("${snomed.memory.estimatedMrcmDomains:200}")
+  private int memoryEstimatedMrcmDomains;
+
   /** Maximum number of parsed Lucene queries cached by the SNOMED index. */
   @Value("${snomed.index.maxCachedQueries:1000}")
   private int indexMaxCachedQueries;

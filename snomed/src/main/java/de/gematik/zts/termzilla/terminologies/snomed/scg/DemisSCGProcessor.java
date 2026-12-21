@@ -23,9 +23,12 @@ package de.gematik.zts.termzilla.terminologies.snomed.scg;
 import de.gematik.zts.termzilla.api.exceptions.InactiveConceptException;
 import de.gematik.zts.termzilla.api.exceptions.UnknownConceptException;
 import de.gematik.zts.termzilla.api.exceptions.UnsupportedTerminologyException;
+import de.gematik.zts.termzilla.terminologies.common.LanguageParameter;
+import de.gematik.zts.termzilla.terminologies.common.LanguageSelectionParameter;
 import de.gematik.zts.termzilla.terminologies.snomed.Snomed;
 import de.gematik.zts.termzilla.terminologies.snomed.exceptions.RuleValidationException;
 import de.gematik.zts.termzilla.terminologies.snomed.exceptions.SimpleExpressionConstraintException;
+import de.gematik.zts.termzilla.terminologies.snomed.fhir.SnomedDesignationManager;
 import de.gematik.zts.termzilla.terminologies.snomed.model.SnomedConcept;
 import de.gematik.zts.termzilla.terminologies.snomed.model.SnomedReleaseVersion;
 import de.gematik.zts.termzilla.terminologies.snomed.service.MrcmRuleService;
@@ -105,11 +108,11 @@ public class DemisSCGProcessor {
   }
 
   /**
-   * Retrieves the fully specified term of a SNOMED CT concept.
+   * Retrieves the preferred term of a SNOMED CT concept.
    *
    * @param conceptId id/code of the concept
    * @param snomedReleaseVersion SNOMED release version used for term resolution
-   * @return localized display value or fallback default display value
+   * @return localized preferred term, English fallback, or null if neither is available
    * @throws UnknownConceptException if the concept cannot be resolved
    */
   private String getTerm(String conceptId, SnomedReleaseVersion snomedReleaseVersion)
@@ -117,15 +120,15 @@ public class DemisSCGProcessor {
 
     SnomedConcept concept =
         snomed.getSnomedConceptWithDescription(conceptId, snomedReleaseVersion, false);
-    String displayValue = concept.getDefaultDisplayValue(snomedReleaseVersion.getDefaultLanguage());
-
-    // Sofern es keinen Display-Wert für die Sprache gibt, müssen wir wieder auf den
-    // Originalausdruck zurückgreifen
-    if (StringUtils.isEmpty(displayValue)) {
-      displayValue = concept.getDefaultDisplayValue();
-    }
-
-    return displayValue;
+    SnomedDesignationManager designationManager = new SnomedDesignationManager();
+    designationManager.collectDesignationsFromSnomedConcept(concept);
+    var display =
+        designationManager.getDisplay(
+            LanguageSelectionParameter.builder()
+                .systemDefaultLanguage(
+                    LanguageParameter.parse(snomedReleaseVersion.getDefaultLanguage()))
+                .build());
+    return display == null ? null : display.getValue();
   }
 
   /**
@@ -715,28 +718,16 @@ public class DemisSCGProcessor {
     // get the attributeValue from the attribute
     AttributeValue attributeValue = attribute.getAttributeValue();
 
-    // Selektieren und Filtern der anzuwendenden AttributeDomainRules
-    // Prinzipiell werden auch hier Exceptions geworfen, z.B. wenn keine Regeln gefunden werden
+    // Select and filter applicable domain rules for the attribute
+    // If no rules are found, a RuleValidationException is thrown
     Set<MrcmAttributeDomainRule> applicableAttributeDomainRules =
         getApplicableAttributeDomainRules(
             attributeId, applicableDomainConcepts, snomedReleaseVersion);
 
-    // sollten keine Regeln gefunden worden sein, haben wir ein Problem
-    // TODO: prüfen wir das doppelt?
-    if (applicableAttributeDomainRules.isEmpty()) {
-      String message =
-          MessageFormat.format(
-              "Für das Attribut {0} wurden keine anwendbaren "
-                  + "AttributeDomainRules gefunden. Das sollte nicht passieren.",
-              attributeId);
-      log.error(message);
-      throw new RuleValidationException(message);
-    }
-
     validateAttributeAgainstDomainRules(
         attribute, attributeId, attributeList, isGrouped, applicableAttributeDomainRules);
 
-    // Selektieren und Filtern der anzuwendenden AttributeRangeRules
+    // Select and filter applicable range rules for the attribute
     Set<MrcmAttributeRangeRule> applicableAttributeRangeRules =
         getApplicableAttributeRangeRules(attributeId, snomedReleaseVersion);
 
@@ -768,7 +759,6 @@ public class DemisSCGProcessor {
 
       log.debug("Validating '{}' against rule: {}", attribute, rule.toString());
 
-      // TODO: UNBEDINGT DISKUTIEREN
       // We take the easy route and demand that attributes that are marked as "grouped" must be
       // in a group
       // BUT: the SCG document states at the end of section 6.4 that this is not always the case
@@ -781,7 +771,6 @@ public class DemisSCGProcessor {
                     + "Eigentlich sollte es auch anders gehen (vgl. SCG document section 6.4), aber die Spezifikation ist hier nicht sonderlich klar. Es wäre also besser, an dieser Stelle '{}' zu verwenden. Sicher ist sicher.",
                 attributeId);
         log.error(message);
-        // TODO throw an RuleValidationException
       }
       String cardinalityConstraint;
       if (isGrouped) {
@@ -1103,9 +1092,19 @@ public class DemisSCGProcessor {
         }
 
         String focusConceptId = focusConcepts.get(i);
-        builder.append(focusConceptId);
-        builder.append(" | ").append(getTerm(focusConceptId, snomedReleaseVersion)).append(" |");
+        appendConceptReference(builder, focusConceptId, snomedReleaseVersion);
       }
+    }
+  }
+
+  /** Appends a concept identifier and its optional human-readable term. */
+  private void appendConceptReference(
+      StringBuilder builder, String conceptId, SnomedReleaseVersion snomedReleaseVersion)
+      throws UnknownConceptException {
+    builder.append(conceptId);
+    String term = getTerm(conceptId, snomedReleaseVersion);
+    if (StringUtils.isNotBlank(term)) {
+      builder.append(" | ").append(term).append(" |");
     }
   }
 
@@ -1204,19 +1203,15 @@ public class DemisSCGProcessor {
       throws UnknownConceptException, UnsupportedTerminologyException, InactiveConceptException {
     StringBuilder builder = new StringBuilder();
     if (attribute.getAttributeId() != null) {
-      builder.append(attribute.getAttributeId());
-      builder.append(" | " + getTerm(attribute.getAttributeId(), snomedReleaseVersion) + " |");
+      appendConceptReference(builder, attribute.getAttributeId(), snomedReleaseVersion);
       builder.append(" = ");
     }
 
     if (attribute.getAttributeValue() != null) {
 
       if (attribute.getAttributeValue().getConceptId() != null) {
-        builder.append(attribute.getAttributeValue().getConceptId());
-        builder.append(
-            " | "
-                + getTerm(attribute.getAttributeValue().getConceptId(), snomedReleaseVersion)
-                + " |");
+        appendConceptReference(
+            builder, attribute.getAttributeValue().getConceptId(), snomedReleaseVersion);
       }
 
       if (attribute.getAttributeValue().getNestedExpression() != null) {

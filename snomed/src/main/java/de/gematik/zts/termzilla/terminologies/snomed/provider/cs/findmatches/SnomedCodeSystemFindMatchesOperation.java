@@ -50,6 +50,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
@@ -148,14 +149,11 @@ public class SnomedCodeSystemFindMatchesOperation {
     CodeSystem cs = snomedCsService.getCodeSystem(scope, system, version);
 
     // Extrahieren des exact-Parameters über den wir die Art der Suche steuern
-    boolean exactMatchRequested = param.getExactParam() != null && param.getExactParam().getValue();
+    boolean exactMatchRequested = param.getExactParam().getValue();
 
     // Extrahieren der Property-Filter aus dem Param-Objekt
     List<PropertyFilter> propertyFilterList =
-        prepareAndCheckPropertyFilter(
-            param.getPropertyParamList() != null
-                ? param.getPropertyParamList()
-                : new ArrayList<>());
+        prepareAndCheckPropertyFilter(param.getPropertyParamList());
 
     List<GradedCoding> tempResultList = new ArrayList<>();
 
@@ -180,8 +178,6 @@ public class SnomedCodeSystemFindMatchesOperation {
       tempResultList.addAll(partial);
     }
 
-    // TODO: Sinnvolles kombinieren der Ergebnisse aus den verschiedenen Suchen
-
     return generateMatchesResultFromFilterAndResultList(
         cs, exactMatchRequested, propertyFilterList, tempResultList);
   }
@@ -202,25 +198,15 @@ public class SnomedCodeSystemFindMatchesOperation {
       CodeSystem cs,
       LanguageSelectionParameter languageSelectionParameter) {
     // Zu suchende conceptId
-    String requestedConceptId = propertyFilter.value().toString();
+    String requestedConceptId = propertyFilter.value().primitiveValue();
 
     // ConceptId-Suche über das InMemory-Modell
     try {
       SnomedConcept concept =
           snomed.getSnomedConceptWithDescription(requestedConceptId, releaseVersion, true);
-      SnomedDesignationManager sdm = new SnomedDesignationManager();
-      sdm.collectDesignationsFromSnomedConcept(concept);
-
-      // Erstellen eines ScoredCoding-Objekts für das gefundene Konzept
       return List.of(
           new GradedCoding(
-              new Coding()
-                  .setSystem(cs.getUrl())
-                  .setVersion(cs.getVersion())
-                  .setCode(concept.getId())
-                  .setDisplay(sdm.getDisplay(languageSelectionParameter).getValue()),
-              true,
-              propertyFilter));
+              createCoding(concept, cs, languageSelectionParameter), true, propertyFilter));
 
     } catch (UnknownConceptException _) {
       // Wenn das Konzept nicht gefunden wurde, können wir damit sehr gut leben. :-)
@@ -253,7 +239,7 @@ public class SnomedCodeSystemFindMatchesOperation {
       LanguageSelectionParameter languageSelectionParameter) {
     // Anzahl der Buchstaben festlegen, die mindestens anzugeben sind, damit die Suche nicht zu
     // teuer wird
-    if (propertyFilter.value() == null || (propertyFilter.value().toString().length() < 3)) {
+    if (propertyFilter.value().primitiveValue().length() < 3) {
       throw new InvalidRequestException(
           "Property 'display' must be set and have a minimum length of 3 characters");
     }
@@ -261,43 +247,29 @@ public class SnomedCodeSystemFindMatchesOperation {
     // Display-Text-Suche über den Lucene-Index
     SearchResult sr =
         snomed.getAllConceptsWithDescriptionFilter(
-            propertyFilter.value().toString(), releaseVersion, true, 0, Integer.MAX_VALUE);
+            propertyFilter.value().primitiveValue(), releaseVersion, true, 0, Integer.MAX_VALUE);
 
     List<GradedCoding> scoredCodingList = new ArrayList<>();
 
     for (SnomedConcept concept : sr.getResultList()) {
 
-      // TODO: Hier habe ich ein komisches Gefühl ... unbedingt nochmal reviewen, wenn es dazu ein
-      // Ticket gibt
-      // Wir speichern im Index nur die tokenisierte Variante der descriptions, entsprechende
-      // testen wir jetzt noch mal für alle Konzepte auf Description-Gleichheit. Das ist bei
-      // SNOMED etwas aufwändiger, da jedes Konzept genau beschreibt, wie es case-significance
-      // versteht. vgl. https://confluence.ihtsdotools.org/display/DOCEG/Case+Significance
+      // Lucene retrieves candidates using tokenized terms. Verify the original active RF2
+      // descriptions to distinguish exact matches according to SNOMED CT case significance.
       boolean isExactMatch = false;
       for (SnomedConceptDescription description : concept.getSnomedConceptDescriptionList()) {
         isExactMatch =
             matchWithCaseSignificance(
                 description.getTerm(),
-                propertyFilter.value().toString(),
+                propertyFilter.value().primitiveValue(),
                 description.getCaseSignificanceId());
         if (isExactMatch) {
           break;
         }
       }
 
-      SnomedDesignationManager sdm = new SnomedDesignationManager();
-      sdm.collectDesignationsFromSnomedConcept(concept);
-
-      // Erstellen eines ScoredCoding-Objekts für jedes gefundene Konzept
       scoredCodingList.add(
           new GradedCoding(
-              new Coding()
-                  .setSystem(cs.getUrl())
-                  .setVersion(cs.getVersion())
-                  .setCode(concept.getId())
-                  .setDisplay(sdm.getDisplay(languageSelectionParameter).getValue()),
-              isExactMatch,
-              propertyFilter));
+              createCoding(concept, cs, languageSelectionParameter), isExactMatch, propertyFilter));
     }
 
     return scoredCodingList;
@@ -331,7 +303,7 @@ public class SnomedCodeSystemFindMatchesOperation {
         conceptSet =
             snomed
                 .getSnomedGraph()
-                .getDirectParents(propertyFilter.value().toString(), releaseVersion);
+                .getDirectParents(propertyFilter.value().primitiveValue(), releaseVersion);
       } else {
         // 'parent'-Filter
 
@@ -340,7 +312,7 @@ public class SnomedCodeSystemFindMatchesOperation {
         conceptSet =
             snomed
                 .getSnomedGraph()
-                .getDirectChildren(propertyFilter.value().toString(), releaseVersion);
+                .getDirectChildren(propertyFilter.value().primitiveValue(), releaseVersion);
       }
     } catch (UnknownConceptException e) {
       throw new InvalidRequestException(e.getMessage(), e);
@@ -352,19 +324,9 @@ public class SnomedCodeSystemFindMatchesOperation {
       try {
         // Laden des Konzeptes und seiner descriptions aus dem InMemory-Modell
         SnomedConcept sc = snomed.getSnomedConceptWithDescription(conceptId, releaseVersion, true);
-        SnomedDesignationManager sdm = new SnomedDesignationManager();
-        sdm.collectDesignationsFromSnomedConcept(sc);
-
-        // Erstellen eines GradedCoding-Objekts für das gefundene Konzept
         results.add(
             new GradedCoding(
-                new Coding()
-                    .setSystem(cs.getUrl())
-                    .setVersion(cs.getVersion())
-                    .setCode(sc.getId())
-                    .setDisplay(sdm.getDisplay(languageSelectionParameter).getValue()),
-                true,
-                propertyFilter));
+                createCoding(sc, cs, languageSelectionParameter), true, propertyFilter));
       } catch (UnknownConceptException _) {
         log.error(
             "Concept with id {} not found in SnomedTerminologyManager for release version {}: "
@@ -376,13 +338,25 @@ public class SnomedCodeSystemFindMatchesOperation {
     return results;
   }
 
+  private Coding createCoding(
+      SnomedConcept concept, CodeSystem cs, LanguageSelectionParameter languageSelectionParameter) {
+    SnomedDesignationManager sdm = new SnomedDesignationManager();
+    sdm.collectDesignationsFromSnomedConcept(concept);
+    var display = sdm.getDisplay(languageSelectionParameter);
+    return new Coding()
+        .setSystem(cs.getUrl())
+        .setVersion(cs.getVersion())
+        .setCode(concept.getId())
+        .setDisplay(display == null ? null : display.getValue());
+  }
+
   /**
    * Generates a {@link CsFindMatchesResult} from the preliminary result list and the given property
    * filters.
    *
    * <p>Consolidates duplicate concept matches across multiple property filters into a single {@link
    * Match} structure per concept, assigns each property to the exact, partial, or unmatched
-   * category, and removes irrelevant entries before returning the final result.
+   * category exactly once, and removes irrelevant entries before returning the final result.
    *
    * @param cs the code system in which the search was performed
    * @param isExactMatchSearch whether an exact match was requested
@@ -396,180 +370,40 @@ public class SnomedCodeSystemFindMatchesOperation {
       List<PropertyFilter> propertyFilterList,
       List<GradedCoding> resultList) {
 
-    // Unter Umständen haben wir in den verschiedenen PropertyFiltern die gleichen Konzepte die
-    // matchen, entsprechend bauen wir uns eine saubere Struktur auf und verhindern doppelte Matches
-    Map<String, Match> matchMap = new HashMap<>();
-
-    // Ergebnis-Objekt initialisieren
-    CsFindMatchesResult result = new CsFindMatchesResult();
-
-    // Frühzeitiges Abbrechen, falls keine Ergebnisse gefunden wurden
-    if (resultList.isEmpty()) {
-      log.debug("No matches found for the given filters in CodeSystem {}", cs.getUrl());
-      return result;
-    }
-
-    // Iterieren über vorläufige Ergebnisliste
+    Map<String, List<GradedCoding>> matchesByCode = new HashMap<>();
     for (GradedCoding gradedCoding : resultList) {
-
-      Coding coding = gradedCoding.getCoding();
-      // Ergänzen des codings um die System- und Version-Informationen (falls noch nicht vorhanden)
-      coding.setSystem(cs.getUrl());
-      coding.setVersion(cs.getVersion());
-
-      boolean isExactMatch = gradedCoding.isExactMatch();
-
-      // Ermitteln des Match-Objekts für das aktuelle Coding
-      // Erzeugen eines Match-Objekts, falls es noch nicht existiert
-      if (!matchMap.containsKey(coding.getCode())) {
-        matchMap.put(coding.getCode(), new Match(coding));
-      }
-      Match match = matchMap.get(coding.getCode());
-
-      // Ermitteln, welche Properties gematcht haben und welche nicht. Hierbei müssen wir
-      // unterscheiden, welcher Arbeitsmodus (exakt vs nicht-exakt) gewählt wurde
-      if (isExactMatchSearch) {
-
-        applyPropertyFilterToMatchesForExactSearch(
-            propertyFilterList, gradedCoding, isExactMatch, match);
-      } else {
-
-        applyPropertyFilterToMatchesForInexactSearch(
-            propertyFilterList, gradedCoding, isExactMatch, match);
-      }
-
-      // Bereinigen des Match-Objekts
-      cleanUpMatch(match);
+      matchesByCode
+          .computeIfAbsent(gradedCoding.getCoding().getCode(), ignored -> new ArrayList<>())
+          .add(gradedCoding);
     }
 
-    // Filtern der Match-Objekte: wir benötigen mindestens ein Exact- oder Partial-Match, um
-    // überhaupt einen relevanten Match zu haben. Entsprechend filtern wir die
-    // matchMap und entfernen alle Einträge, die keine relevanten Matches haben
-    List<Match> filteredMatchList =
-        matchMap.values().stream()
-            .filter(m -> !m.getExactMatchList().isEmpty() || !m.getPartialMatchList().isEmpty())
-            .toList();
-
-    // Sofern es sich um eine exakte Suche handelt, müssen wir sicherstellen, dass mindestens ein
-    // Eintrag in der Liste ein exaktes Match ist. Andernfalls ist die Suche nicht erfolgreich und
-    // wir geben eine leere Liste zurück.
-    if (isExactMatchSearch) {
-      boolean atLeastOneExactMatch =
-          filteredMatchList.stream().anyMatch(m -> !m.getExactMatchList().isEmpty());
-
-      if (!atLeastOneExactMatch) {
-        log.debug("No exact matches found for the given filters in CodeSystem {}", cs.getUrl());
-        return result; // Leeres Ergebnis zurückgeben
+    CsFindMatchesResult result = new CsFindMatchesResult();
+    for (List<GradedCoding> candidates : matchesByCode.values()) {
+      Match match = new Match(candidates.getFirst().getCoding());
+      for (PropertyFilter filter : propertyFilterList) {
+        PropertyValuePair property = new PropertyValuePair(filter.code(), filter.value());
+        boolean exact =
+            candidates.stream()
+                .anyMatch(
+                    candidate ->
+                        candidate.getMatchingPropertyFilter() == filter && candidate.isExactMatch());
+        if (exact) {
+          match.getExactMatchList().add(property);
+        } else if (!isExactMatchSearch
+            && candidates.stream().anyMatch(candidate -> candidate.getMatchingPropertyFilter() == filter)) {
+          match.getPartialMatchList().add(property);
+        } else {
+          match.getUnmatchedList().add(property);
+        }
+      }
+      if (!match.getExactMatchList().isEmpty() || !match.getPartialMatchList().isEmpty()) {
+        result.getMatchList().add(match);
       }
     }
-
-    // Hinzufügen der Match-Objekte zur Ergebnisliste, die mindestens ein Exact- oder Partial-Match
-    // haben
-    result.getMatchList().addAll(filteredMatchList);
-
+    if (result.getMatchList().isEmpty()) {
+      log.debug("No matches found for the given filters in CodeSystem {}", cs.getUrl());
+    }
     return result;
-  }
-
-  /**
-   * Assigns each property filter to the appropriate match category of the given {@link Match} for
-   * inexact search mode.
-   *
-   * <p>A filter is placed in the exact match list if it triggered a confirmed exact match, in the
-   * partial match list if it triggered a non-exact match for the given coding, and in the unmatched
-   * list otherwise.
-   *
-   * @param propertyFilterList the list of all property filters from the request
-   * @param gradedCoding the graded coding holding the filter that produced this result
-   * @param isExactMatch whether the coding was classified as an exact match
-   * @param match the match object to populate
-   */
-  private static void applyPropertyFilterToMatchesForInexactSearch(
-      List<PropertyFilter> propertyFilterList,
-      GradedCoding gradedCoding,
-      boolean isExactMatch,
-      Match match) {
-    // Wir iterieren über die einzelnen PropertyFilter und ordnen diese korrekt dem jeweiligen
-    // Match zu.
-    for (PropertyFilter propertyFilter : propertyFilterList) {
-
-      if (isExactMatch && propertyFilter == gradedCoding.getMatchingPropertyFilter()) {
-        match
-            .getExactMatchList()
-            .add(new PropertyValuePair(propertyFilter.code(), propertyFilter.value()));
-      } else if (propertyFilter == gradedCoding.getMatchingPropertyFilter()) {
-        match
-            .getPartialMatchList()
-            .add(new PropertyValuePair(propertyFilter.code(), propertyFilter.value()));
-      } else {
-        match
-            .getUnmatchedList()
-            .add(new PropertyValuePair(propertyFilter.code(), propertyFilter.value()));
-      }
-    }
-  }
-
-  /**
-   * Assigns each property filter to the appropriate match category of the given {@link Match} for
-   * exact search mode.
-   *
-   * <p>In exact mode, partial matches are not considered. A filter is placed in the exact match
-   * list only if it triggered a confirmed exact match for the given coding; all other filters go to
-   * the unmatched list.
-   *
-   * @param propertyFilterList the list of all property filters from the request
-   * @param gradedCoding the graded coding holding the filter that produced this result
-   * @param isExactMatch whether the coding was classified as an exact match
-   * @param match the match object to populate
-   */
-  private static void applyPropertyFilterToMatchesForExactSearch(
-      List<PropertyFilter> propertyFilterList,
-      GradedCoding gradedCoding,
-      boolean isExactMatch,
-      Match match) {
-
-    // Wir iterieren über die einzelnen PropertyFilter und ordnen diese korrekt dem jeweiligen
-    // Match zu. Im exact-Szenario müssen wir uns nicht um partial-Matches kümmern.
-    for (PropertyFilter propertyFilter : propertyFilterList) {
-
-      if (isExactMatch && propertyFilter == gradedCoding.getMatchingPropertyFilter()) {
-
-        match
-            .getExactMatchList()
-            .add(new PropertyValuePair(propertyFilter.code(), propertyFilter.value()));
-      } else {
-        match
-            .getUnmatchedList()
-            .add(new PropertyValuePair(propertyFilter.code(), propertyFilter.value()));
-      }
-    }
-  }
-
-  /**
-   * Removes duplicate entries from all match category lists and ensures mutual exclusivity between
-   * the lists.
-   *
-   * <p>Entries already present in the exact match list are removed from the partial and unmatched
-   * lists. Entries already present in the partial match list are removed from the unmatched list.
-   *
-   * @param match the {@link Match} object to clean up
-   */
-  private void cleanUpMatch(Match match) {
-
-    // Entfernen von doppelten Einträgen in den Listen
-    match.setExactMatchList(
-        new ArrayList<>(match.getExactMatchList().stream().distinct().toList()));
-    match.setPartialMatchList(
-        new ArrayList<>(match.getPartialMatchList().stream().distinct().toList()));
-    match.setUnmatchedList(new ArrayList<>(match.getUnmatchedList().stream().distinct().toList()));
-
-    // Entfernen von Einträgen aus PartialMatchList und UnmatchedList, die in ExactMatchList
-    // enthalten sind
-
-    match.getPartialMatchList().removeIf(match.getExactMatchList()::contains);
-    match.getUnmatchedList().removeIf(match.getExactMatchList()::contains);
-
-    // Entfernen von Einträgen aus UnmatchedList, die in PartialMatchList enthalten sind
-    match.getUnmatchedList().removeIf(match.getPartialMatchList()::contains);
   }
 
   // ----------------------------------------------------------------------------------------
@@ -589,38 +423,33 @@ public class SnomedCodeSystemFindMatchesOperation {
       List<Parameters.ParametersParameterComponent> propertyParameterList)
       throws InvalidRequestException {
 
-    // Laden der property-Properties aus den übergebenen Parametern
-    // TODO: ggf. prüfen wir das schon vorher
-    List<Parameters.ParametersParameterComponent> propertyParamList =
-        propertyParameterList.stream().filter(p -> p.getName().equals("property")).toList();
-    if (propertyParamList.isEmpty()) {
-      throw new InvalidRequestException("Parameter 'property' is missing");
-    }
-
-    // Ermitteln der Property-Namen und der angefragten Typen
+    // The validator has already checked the cardinality and structure of the property parts.
     List<PropertyFilter> propertyFilterList = new ArrayList<>();
-
-    int position = 0;
-
-    for (Parameters.ParametersParameterComponent propertyParam : propertyParamList) {
-      if (propertyParam.getPart() == null || propertyParam.getPart().isEmpty()) {
-        throw new InvalidRequestException("Parameter 'property' is empty");
+    for (ParametersParameterComponent propertyParam : propertyParameterList) {
+      if (!CsFindMatchesParameter.PROPERTY_PARAM.equals(propertyParam.getName())) {
+        throw new InvalidRequestException("Expected parameter 'property'");
       }
-
-      List<Parameters.ParametersParameterComponent> partList = propertyParam.getPart();
-
-      Optional<String> tempPropertyCode = extractCodeFromPartList(partList);
-      Optional<Type> tempPropertyValue = extractValueFromPartList(partList);
-
-      // Hinzufügen der gefundenen Property-Namen zur Liste
-      if (tempPropertyCode.isPresent()) {
-        propertyFilterList.add(
-            new PropertyFilter(tempPropertyCode.get(), tempPropertyValue.orElse(null), position));
-        position++;
+      List<ParametersParameterComponent> parts = propertyParam.getPart();
+      if (parts.stream().anyMatch(part -> "subproperty".equals(part.getName()))) {
+        throw new InvalidRequestException("Parameter 'property.subproperty' is not supported");
+      }
+      String code =
+          extractCodeFromPartList(parts)
+              .orElseThrow(() -> new InvalidRequestException("Parameter 'property.code' is missing"));
+      Type value =
+          extractValueFromPartList(parts)
+              .orElseThrow(() -> new InvalidRequestException("Parameter 'property.value' is missing"));
+      boolean duplicate =
+          propertyFilterList.stream()
+              .anyMatch(
+                  filter ->
+                      filter.code().equals(code)
+                          && filter.value().fhirType().equals(value.fhirType())
+                          && Objects.equals(filter.value().primitiveValue(), value.primitiveValue()));
+      if (!duplicate) {
+        propertyFilterList.add(new PropertyFilter(code, value, propertyFilterList.size()));
       }
     }
-
-    // TODO PropertyFilter-Liste auf Duplikate prüfen und diese entfernen, danach neu Nummerieren
 
     // Überprüfen, ob die Properties in der übergebenen Form vom CodeSystem unterstützt werden
     validateMatchPropertiesAgainstCodeSystem(propertyFilterList);
@@ -656,6 +485,7 @@ public class SnomedCodeSystemFindMatchesOperation {
         .filter(p -> p.getName().equals(PROPERTY_NAME_CODE))
         .filter(p -> p.getValue() instanceof CodeType)
         .map(p -> ((CodeType) p.getValue()).getValue())
+        .filter(code -> code != null && !code.isBlank())
         .findFirst();
   }
 
@@ -727,6 +557,10 @@ public class SnomedCodeSystemFindMatchesOperation {
                 + "' is not supported by the referenced CodeSystem. The proper type would be: '"
                 + codeSystemProperty.getType().toCode()
                 + "'");
+      }
+      String primitiveValue = requestPropertyValue.primitiveValue();
+      if (primitiveValue == null || primitiveValue.isBlank()) {
+        throw new InvalidRequestException("Property '" + requestPropertyCode + "' must have a value");
       }
     }
   }

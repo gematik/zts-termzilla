@@ -34,13 +34,17 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import de.gematik.zts.termzilla.api.exceptions.UnknownConceptException;
 import de.gematik.zts.termzilla.api.parameters.CsFindMatchesParameter;
 import de.gematik.zts.termzilla.api.parameters.CsFindMatchesResult;
+import de.gematik.zts.termzilla.terminologies.snomed.SearchResult;
 import de.gematik.zts.termzilla.terminologies.snomed.Snomed;
 import de.gematik.zts.termzilla.terminologies.snomed.SnomedCodeSystemService;
 import de.gematik.zts.termzilla.terminologies.snomed.SnomedConstants;
@@ -52,10 +56,13 @@ import de.gematik.zts.termzilla.terminologies.snomed.model.SnomedReleaseVersion;
 import de.gematik.zts.termzilla.terminologies.snomed.model.SnomedReleaseVersionConstants;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
 import org.hl7.fhir.r4.model.BooleanType;
 import org.hl7.fhir.r4.model.CodeSystem;
 import org.hl7.fhir.r4.model.CodeType;
+import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Parameters;
+import org.hl7.fhir.r4.model.StringType;
 import org.hl7.fhir.r4.model.UriType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -63,6 +70,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -81,10 +89,11 @@ class SnomedCodeSystemFindMatchesOperationTest {
   @Mock private SnomedGraphRepresentation snomedGraphRepresentation;
 
   private SnomedCodeSystemFindMatchesOperation operation;
+  private SnomedReleaseVersion releaseVersion;
 
   @BeforeEach
   void setUp() throws Exception {
-    SnomedReleaseVersion releaseVersion =
+    releaseVersion =
         new SnomedReleaseVersion("900000000000207008", "20240131", new HashMap<>());
 
     CodeSystem codeSystem = new CodeSystem();
@@ -217,6 +226,156 @@ class SnomedCodeSystemFindMatchesOperationTest {
       concept.getSnomedConceptDescriptionList().add(description);
       return concept;
     }
+  }
+
+  @Test
+  @DisplayName("Should search duplicate properties only once and combine matching filters")
+  void shouldDeduplicateAndCombineFilters() throws Exception {
+    var parameter = createFindMatchesParameter("code", CONCEPT_ID);
+    var duplicate = createFindMatchesParameter("code", CONCEPT_ID);
+    var parent = createFindMatchesParameter(PROPERTY_NAME_PARENT, "100");
+    parameter.setPropertyParamList(List.of(
+        parameter.getPropertyParamList().getFirst(),
+        duplicate.getPropertyParamList().getFirst(),
+        parent.getPropertyParamList().getFirst()));
+    parameter.setExactParam(new BooleanType(true));
+    when(snomed.getSnomedConceptWithDescription(eq(CONCEPT_ID), any(), anyBoolean()))
+        .thenReturn(createConcept(CONCEPT_ID));
+    when(snomedGraphRepresentation.getDirectChildren(eq("100"), any()))
+        .thenReturn(Set.of(CONCEPT_ID));
+
+    var result = operation.findMatches(SCOPE, parameter);
+
+    assertThat(result.getMatchList()).singleElement().satisfies(match -> {
+      assertThat(match.getExactMatchList()).hasSize(2);
+      assertThat(match.getPartialMatchList()).isEmpty();
+      assertThat(match.getUnmatchedList()).isEmpty();
+      assertThat(match.getCoding().hasDisplay()).isFalse();
+    });
+    // Once for the code filter, once for the parent filter, not again for the duplicate.
+    verify(snomed, times(2))
+        .getSnomedConceptWithDescription(eq(CONCEPT_ID), any(), anyBoolean());
+  }
+
+  @Test
+  @DisplayName("Should keep different values of the same property in exact mode")
+  void shouldKeepDifferentPropertyValues() throws Exception {
+    var parameter = createFindMatchesParameter("code", CONCEPT_ID);
+    var other = createFindMatchesParameter("code", "100");
+    parameter.setPropertyParamList(List.of(
+        parameter.getPropertyParamList().getFirst(), other.getPropertyParamList().getFirst()));
+    parameter.setExactParam(new BooleanType(true));
+    when(snomed.getSnomedConceptWithDescription(eq(CONCEPT_ID), any(), anyBoolean()))
+        .thenReturn(createConcept(CONCEPT_ID));
+    when(snomed.getSnomedConceptWithDescription(eq("100"), any(), anyBoolean()))
+        .thenThrow(new UnknownConceptException("unknown concept"));
+
+    var result = operation.findMatches(SCOPE, parameter);
+
+    assertThat(result.getMatchList()).singleElement().satisfies(match -> {
+      assertThat(match.getExactMatchList()).hasSize(1);
+      assertThat(match.getUnmatchedList()).hasSize(1);
+    });
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  @DisplayName("Should exclude possible-only matches in exact mode")
+  void shouldRespectExactMode(boolean exact) throws Exception {
+    var parameter = createFindMatchesParameter("code", CONCEPT_ID);
+    var display = createFindMatchesParameter("display", "Diabetes");
+    display.getPropertyParamList().getFirst().getPart().get(1)
+        .setValue(new StringType("Diabetes"));
+    parameter.setPropertyParamList(
+        List.of(parameter.getPropertyParamList().getFirst(), display.getPropertyParamList().getFirst()));
+    parameter.setExactParam(new BooleanType(exact));
+    SnomedConcept codeMatch = createConcept(CONCEPT_ID);
+    SnomedConcept possibleOnly = createConcept("100");
+    for (SnomedConcept concept : List.of(codeMatch, possibleOnly)) {
+      var description = createDescription("en", SnomedConstants.SC_SYNONYM, "Diabetes mellitus");
+      description.setCaseSignificanceId(SC_CASESINSENSITIVE);
+      concept.getSnomedConceptDescriptionList().add(description);
+    }
+    when(snomed.getSnomedConceptWithDescription(eq(CONCEPT_ID), any(), anyBoolean()))
+        .thenReturn(codeMatch);
+    SearchResult searchResult = new SearchResult();
+    searchResult.setResultList(List.of(codeMatch, possibleOnly));
+    when(snomed.getAllConceptsWithDescriptionFilter("Diabetes", releaseVersion, true, 0, Integer.MAX_VALUE))
+        .thenReturn(searchResult);
+
+    var result = operation.findMatches(SCOPE, parameter);
+
+    assertThat(result.getMatchList()).hasSize(exact ? 1 : 2);
+    assertThat(result.getMatchList())
+        .filteredOn(match -> CONCEPT_ID.equals(match.getCoding().getCode()))
+        .singleElement()
+        .satisfies(match -> {
+          assertThat(match.getExactMatchList()).hasSize(1);
+          assertThat(match.getPartialMatchList()).hasSize(exact ? 0 : 1);
+          assertThat(match.getUnmatchedList()).hasSize(exact ? 1 : 0);
+        });
+
+    // Verify the actual FHIR output, not only the internal match lists.
+    Parameters response = (Parameters) result.toParameters(FhirContext.forR4Cached());
+    var matchingConcept =
+        response.getParameter().stream()
+            .filter(
+                match ->
+                    match.getPart().stream()
+                        .anyMatch(
+                            part ->
+                                "code".equals(part.getName())
+                                    && part.getValue() instanceof Coding coding
+                                    && CONCEPT_ID.equals(coding.getCode())))
+            .findFirst()
+            .orElseThrow();
+    assertThat(matchingConcept.getPart())
+        .filteredOn(part -> "comment".equals(part.getName()))
+        .extracting(part -> part.getValue().primitiveValue())
+        .singleElement()
+        .satisfies(
+            comment -> {
+              assertThat(comment).contains("Exact Matches:", CONCEPT_ID);
+              if (exact) {
+                assertThat(comment).doesNotContain("Possible Matches:");
+              } else {
+                assertThat(comment).contains("Possible Matches:", "Diabetes");
+              }
+            });
+  }
+
+  @ParameterizedTest
+  @NullAndEmptySource
+  @ValueSource(strings = {" "})
+  @DisplayName("Should reject empty property values")
+  void shouldRejectEmptyPropertyValue(String value) {
+    var parameter = createFindMatchesParameter("code", value);
+
+    assertThatThrownBy(() -> operation.findMatches(SCOPE, parameter))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("must have a value");
+  }
+
+  @Test
+  @DisplayName("Should reject a missing property value")
+  void shouldRejectMissingPropertyValue() {
+    var parameter = createFindMatchesParameter("code", CONCEPT_ID);
+    parameter.getPropertyParamList().getFirst().getPart().removeLast();
+
+    assertThatThrownBy(() -> operation.findMatches(SCOPE, parameter))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("property.value");
+  }
+
+  @Test
+  @DisplayName("Should reject unsupported subproperties")
+  void shouldRejectSubproperty() {
+    var parameter = createFindMatchesParameter("code", CONCEPT_ID);
+    parameter.getPropertyParamList().getFirst().addPart().setName("subproperty");
+
+    assertThatThrownBy(() -> operation.findMatches(SCOPE, parameter))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("property.subproperty");
   }
 
   @Nested

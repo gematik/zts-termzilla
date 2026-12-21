@@ -55,6 +55,39 @@ class SnomedInMemoryRepresentationTest {
     coreReleaseV2 = SnomedTestData.coreVersion(SnomedTestData.DATE_V2);
   }
 
+  @Test
+  void shouldExposeSupportedEditionsWithoutRemovingDependencyModules() throws Exception {
+    String modelModule = "900000000000012004";
+    representation.addModuleDependency(
+        SnomedTestData.moduleDependency(
+            "1",
+            SnomedTestData.MODULE_CORE,
+            modelModule,
+            SnomedTestData.EFFECTIVE_TIME_V1,
+            SnomedTestData.EFFECTIVE_TIME_V1));
+    representation.addModuleDependency(
+        SnomedTestData.moduleDependency(
+            "2",
+            SnomedTestData.MODULE_GERMAN,
+            SnomedTestData.MODULE_CORE,
+            SnomedTestData.EFFECTIVE_TIME_V2,
+            SnomedTestData.EFFECTIVE_TIME_V1));
+    representation.addModuleDependency(
+        SnomedTestData.moduleDependency(
+            "3",
+            modelModule,
+            "449080006",
+            SnomedTestData.EFFECTIVE_TIME_V1,
+            SnomedTestData.EFFECTIVE_TIME_V1));
+
+    assertThat(representation.getSupportedSnomedReleaseVersions())
+        .extracting(SnomedReleaseVersion::getModuleId)
+        .containsExactlyInAnyOrder(SnomedTestData.MODULE_CORE, SnomedTestData.MODULE_GERMAN);
+    assertThat(representation.getModuleIdSet())
+        .containsExactlyInAnyOrder(
+            SnomedTestData.MODULE_CORE, SnomedTestData.MODULE_GERMAN, modelModule);
+  }
+
   @Nested
   @DisplayName("Constructor Tests")
   class ConstructorTests {
@@ -215,6 +248,10 @@ class SnomedInMemoryRepresentationTest {
       assertThat(descriptions)
           .extracting(Description::getId, Description::getTerm, Description::isActive)
           .containsExactlyInAnyOrder(tuple("200002", "Hypertension (disorder)", true));
+      assertThat(representation.getDescriptionListByConceptIdSet(
+          Set.of(SnomedTestData.CONCEPT_DIABETES, SnomedTestData.CONCEPT_HYPERTENSION,
+              "unknown-id"), coreReleaseV2, false))
+          .containsExactlyInAnyOrderElementsOf(descriptions);
     }
 
     @Test
@@ -254,6 +291,10 @@ class SnomedInMemoryRepresentationTest {
       assertThat(descriptions)
           .extracting(Description::getId, Description::isActive)
           .containsExactlyInAnyOrder(tuple("200004", false), tuple("200005", true));
+      assertThat(representation.getDescriptionListByConceptIdSet(
+          Set.of(SnomedTestData.CONCEPT_DIABETES, SnomedTestData.CONCEPT_HYPERTENSION),
+          coreReleaseV2, true))
+          .containsExactlyInAnyOrderElementsOf(descriptions);
     }
   }
 

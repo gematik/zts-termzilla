@@ -643,6 +643,16 @@ export SNOMED_RESTRICTEDMODE=true
 | `snomed.expressionProcessingEnabled`    | boolean | `true`      | Enable SCG expression processing (validation and term rendering). Parsing remains available either way. |
 | `snomed.restrictedMode`                 | boolean | `true`      | Restricted mode: only concepts, descriptions, language refsets and refset membership are exposed; concept relationships (hierarchy, attributes, MRCM) and the definition status are not. Forces expression processing off. |
 
+### In-memory list capacities
+
+| Property | Environment variable | Default |
+|---|---|---:|
+| `snomed.memory.estimatedConcepts` | `SNOMED_MEMORY_ESTIMATEDCONCEPTS` | 800000 |
+| `snomed.memory.estimatedDescriptions` | `SNOMED_MEMORY_ESTIMATEDDESCRIPTIONS` | 4000000 |
+| `snomed.memory.estimatedLanguages` | `SNOMED_MEMORY_ESTIMATEDLANGUAGES` | 5000000 |
+| `snomed.memory.estimatedModuleDependencies` | `SNOMED_MEMORY_ESTIMATEDMODULEDEPENDENCIES` | 400 |
+| `snomed.memory.estimatedMrcmDomains` | `SNOMED_MEMORY_ESTIMATEDMRCMDOMAINS` | 200 |
+
 ## FHIR Module Configuration
 
 ### Basic Configuration Properties

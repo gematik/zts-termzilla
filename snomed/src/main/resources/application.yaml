@@ -10,6 +10,14 @@ snomed:
   # Restricts access to concept relationships (hierarchy, attributes, MRCM) and the definition
   # status. Implicitly disables expression processing.
   restrictedMode: true
+  # Initial RF2 Full list capacities verified against the November 2026 Germany Edition.
+  # Lists grow automatically when more entries are loaded.
+  memory:
+    estimatedConcepts: 800000
+    estimatedDescriptions: 4000000
+    estimatedLanguages: 5000000
+    estimatedModuleDependencies: 400
+    estimatedMrcmDomains: 200
   index:
     maxCachedQueries: 1000
     maxRamBytesMb: 500

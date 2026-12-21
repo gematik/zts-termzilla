@@ -267,7 +267,7 @@ public class SnomedCodeSystemValidateCodeOperation {
         | RuleValidationException
         | SimpleExpressionConstraintException
         | InactiveConceptException
-        | IllegalArgumentException // TODO Spezialfall: 1828780040
+        | IllegalArgumentException
         | SCGException ex) {
 
       return Optional.of(

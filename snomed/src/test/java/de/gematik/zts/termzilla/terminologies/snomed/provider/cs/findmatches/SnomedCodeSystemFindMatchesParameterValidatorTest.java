@@ -34,6 +34,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** Unit tests for {@link SnomedCodeSystemFindMatchesParameterValidator}. */
@@ -88,6 +89,37 @@ class SnomedCodeSystemFindMatchesParameterValidatorTest {
 
       // WHEN / THEN
       assertThatCode(() -> validator.validateParameters(parameters)).doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" "})
+    @DisplayName("should reject empty property codes in both operating modes")
+    void shouldRejectEmptyPropertyCode(String propertyCode) {
+      CsFindMatchesParameter parameters = withPropertyFilters(propertyCode);
+
+      for (boolean restrictedMode : new boolean[] {false, true}) {
+        SnomedCodeSystemFindMatchesParameterValidator validator =
+            new SnomedCodeSystemFindMatchesParameterValidator(restrictedMode);
+        assertThatThrownBy(() -> validator.validateParameters(parameters))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("property.code");
+      }
+    }
+
+    @Test
+    @DisplayName("should reject a missing property code")
+    void shouldRejectMissingPropertyCode() {
+      // GIVEN
+      CsFindMatchesParameter parameters = withPropertyFilters("code");
+      parameters.getPropertyParamList().getFirst().getPart().removeFirst();
+      var validator = new SnomedCodeSystemFindMatchesParameterValidator(true);
+
+      // WHEN / THEN
+      assertThatThrownBy(
+              () -> validator.validateParameters(parameters))
+          .isInstanceOf(InvalidRequestException.class)
+          .hasMessageContaining("name=code");
     }
 
     @ParameterizedTest(name = "property ''{0}''")

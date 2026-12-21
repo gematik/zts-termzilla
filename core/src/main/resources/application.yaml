@@ -10,6 +10,8 @@ server:
     enabled: true
     min-response-size: 102400
     mime-types: application/json,application/fhir+json,application/xml,application/fhir+xml
+  tomcat:
+    relaxed-query-chars: ["{", "}", "|", "[", "]"]
 
 # ========================================
 # Core Configuration

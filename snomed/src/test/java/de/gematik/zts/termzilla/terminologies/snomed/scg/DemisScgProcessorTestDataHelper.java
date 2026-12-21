@@ -20,10 +20,14 @@
  */
 package de.gematik.zts.termzilla.terminologies.snomed.scg;
 
-import static org.mockito.ArgumentMatchers.anyString;
+import static de.gematik.zts.termzilla.terminologies.snomed.SnomedConstants.SC_PREFERRED;
+import static de.gematik.zts.termzilla.terminologies.snomed.SnomedConstants.SC_SYNONYM;
+import static de.gematik.zts.termzilla.terminologies.snomed.model.SnomedReleaseVersionConstants.EN_GB;
+import static de.gematik.zts.termzilla.terminologies.snomed.model.SnomedReleaseVersionConstants.SNOMED_CORE_MODULEID;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 
+import de.gematik.zts.termzilla.terminologies.snomed.SnomedDesignationTestDataBuilder;
 import de.gematik.zts.termzilla.terminologies.snomed.model.SnomedConcept;
 import org.snomed.languages.scg.domain.model.Attribute;
 import org.snomed.languages.scg.domain.model.AttributeValue;
@@ -41,8 +45,15 @@ public final class DemisScgProcessorTestDataHelper {
   }
 
   static SnomedConcept conceptWithDisplay(String displayValue) {
-    SnomedConcept concept = mock(SnomedConcept.class);
-    doReturn(displayValue).when(concept).getDefaultDisplayValue(anyString());
+    SnomedConcept concept = new SnomedConcept();
+    var description =
+        SnomedDesignationTestDataBuilder.createDescription("en", SC_SYNONYM, displayValue);
+    description
+        .getLanguageList()
+        .add(
+            SnomedDesignationTestDataBuilder.createLanguage(
+                SNOMED_CORE_MODULEID, EN_GB, SC_PREFERRED));
+    concept.getSnomedConceptDescriptionList().add(description);
     return concept;
   }
 

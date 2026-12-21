@@ -83,56 +83,37 @@ import org.apache.commons.collections4.multimap.ArrayListValuedHashMap;
 @Slf4j
 public class SnomedInMemoryRepresentation {
 
-  /**
-   * Estimated sizes for SNOMED CT International Edition. Slightly over-sized to avoid any resizing.
-   * These values are based on the November 2025 Germany Edition and should be reviewed
-   * periodically.
-   */
-  private static final int ESTIMATED_CONCEPTS = 800_000;
-
-  private static final int ESTIMATED_DESCRIPTIONS = 4_000_000;
-  private static final int ESTIMATED_LANGUAGES = 5_000_000;
-  private static final int ESTIMATED_MODULE_DEPENDENCIES = 400;
-  private static final int ESTIMATED_MRCM_DOMAINS = 200;
-  private static final int ESTIMATED_MRCM_ATTRIBUTE_DOMAINS = 300;
-  private static final int ESTIMATED_MRCM_ATTRIBUTE_RANGES = 400;
-
   @Getter private ReleasePackageInformation rpi = null;
 
   // Stores already computed concept lists per release version to avoid repeating expensive
   // filter/sort/reduce operations across requests.
   private final HashMap<String, List<Concept>> releaseVersionConceptListMap = new HashMap<>();
 
-  private final List<Concept> conceptList = new ArrayList<>(ESTIMATED_CONCEPTS);
+  private final List<Concept> conceptList;
   private final MultiValuedMap<String, Concept> conceptIdToConceptMap =
       new ArrayListValuedHashMap<>();
 
-  private final List<Description> descriptionList = new ArrayList<>(ESTIMATED_DESCRIPTIONS);
+  private final List<Description> descriptionList;
   private final MultiValuedMap<String, Description> conceptIdToDescriptionMap =
       new ArrayListValuedHashMap<>();
   private final MultiValuedMap<String, Description> descriptionIdToDescriptionMap =
       new ArrayListValuedHashMap<>();
 
-  private final List<Language> languageList = new ArrayList<>(ESTIMATED_LANGUAGES);
+  private final List<Language> languageList;
   private final MultiValuedMap<String, Language> descriptionIdToLanguageMap =
       new ArrayListValuedHashMap<>();
 
-  private final List<ModuleDependency> moduleDependencyList =
-      new ArrayList<>(ESTIMATED_MODULE_DEPENDENCIES);
+  private final List<ModuleDependency> moduleDependencyList;
   private final MultiValuedMap<String, ModuleDependency> moduleIdToModuleDependencyMap =
       new ArrayListValuedHashMap<>();
 
-  private final List<MrcmDomain> mrcmDomainList = new ArrayList<>(ESTIMATED_MRCM_DOMAINS);
+  private final List<MrcmDomain> mrcmDomainList;
   private final MultiValuedMap<String, MrcmDomain> conceptIdToMRCMDomainMap =
       new ArrayListValuedHashMap<>();
 
-  private final List<MrcmAttributeDomain> mrcmAttributeDomainList =
-      new ArrayList<>(ESTIMATED_MRCM_ATTRIBUTE_DOMAINS);
   private final MultiValuedMap<String, MrcmAttributeDomain> attributeIdToMRCMAttributeDomainMap =
       new ArrayListValuedHashMap<>();
 
-  private final List<MrcmAttributeRange> mrcmAttributeRangeList =
-      new ArrayList<>(ESTIMATED_MRCM_ATTRIBUTE_RANGES);
   private final MultiValuedMap<String, MrcmAttributeRange> attributeIdToMRCMAttributeRangeMap =
       new ArrayListValuedHashMap<>();
 
@@ -142,13 +123,24 @@ public class SnomedInMemoryRepresentation {
   // ================================================================================
 
   /**
-   * Package-private constructor for unit testing. Initializes all collection fields (via field
-   * initializers) without loading any RF2 files from the filesystem.
+   * Package-private constructor for unit testing without RF2 loading or large list allocations.
    */
   SnomedInMemoryRepresentation() {
-    // Intentionally empty constructor for tests:
-    // all collections/maps are initialized by field declarations, so no filesystem interaction is
-    // required in unit tests that populate the model programmatically.
+    this(0, 0, 0, 0, 0);
+  }
+
+  /** Initializes the RF2 lists with their respective initial capacities. */
+  private SnomedInMemoryRepresentation(
+      int conceptCapacity,
+      int descriptionCapacity,
+      int languageCapacity,
+      int moduleDependencyCapacity,
+      int mrcmDomainCapacity) {
+    conceptList = new ArrayList<>(conceptCapacity);
+    descriptionList = new ArrayList<>(descriptionCapacity);
+    languageList = new ArrayList<>(languageCapacity);
+    moduleDependencyList = new ArrayList<>(moduleDependencyCapacity);
+    mrcmDomainList = new ArrayList<>(mrcmDomainCapacity);
   }
 
   // Package-private accessors used by tests to assert loader/index wiring without exposing
@@ -193,11 +185,17 @@ public class SnomedInMemoryRepresentation {
   /**
    * Creates and initializes the in-memory model from configured RF2 sources.
    *
-   * @param properties SNOMED configuration including unzip and index locations
+   * @param properties SNOMED configuration including initial list capacities and working directories
    * @throws InvalidConfigurationException if loading or parsing RF2 sources fails
    */
   public SnomedInMemoryRepresentation(SnomedConfigProperties properties)
       throws InvalidConfigurationException {
+    this(
+        properties.getMemoryEstimatedConcepts(),
+        properties.getMemoryEstimatedDescriptions(),
+        properties.getMemoryEstimatedLanguages(),
+        properties.getMemoryEstimatedModuleDependencies(),
+        properties.getMemoryEstimatedMrcmDomains());
 
     log.info("");
     log.info(
@@ -398,10 +396,8 @@ public class SnomedInMemoryRepresentation {
     moduleIdToModuleDependencyMap.put(moduleDependency.getModuleId(), moduleDependency);
   }
 
-  // TODO: Validate whether indexing MRCM domains by referencedComponentId is the right lookup key
-  // for all downstream query paths.
   /**
-   * Adds an MRCM domain entry and indexes it by referenced component id.
+   * Adds an MRCM domain entry and indexes it by its RF2 domain identifier (referencedComponentId).
    *
    * @param mrcmDomain MRCM domain entry to add
    */
@@ -410,28 +406,22 @@ public class SnomedInMemoryRepresentation {
     conceptIdToMRCMDomainMap.put(mrcmDomain.getReferencedComponentId(), mrcmDomain);
   }
 
-  // TODO: Validate whether referencedComponentId is the correct and sufficient index key for
-  // MRCM attribute domain retrieval in all callers.
   /**
-   * Adds an MRCM attribute domain entry and indexes it by referenced component id.
+   * Adds an MRCM attribute domain entry and indexes it by its RF2 attribute id (referencedComponentId).
    *
    * @param mrcmAttributeDomain MRCM attribute domain entry to add
    */
   public void addMRCMAttributeDomain(MrcmAttributeDomain mrcmAttributeDomain) {
-    mrcmAttributeDomainList.add(mrcmAttributeDomain);
     attributeIdToMRCMAttributeDomainMap.put(
         mrcmAttributeDomain.getReferencedComponentId(), mrcmAttributeDomain);
   }
 
-  // TODO: Validate whether referencedComponentId is the correct and sufficient index key for
-  // MRCM attribute range retrieval in all callers.
   /**
-   * Adds an MRCM attribute range entry and indexes it by referenced component id.
+   * Adds an MRCM attribute range entry and indexes it by its RF2 attribute id (referencedComponentId).
    *
    * @param mrcmAttributeRange MRCM attribute range entry to add
    */
   public void addMRCMAttributeRange(MrcmAttributeRange mrcmAttributeRange) {
-    mrcmAttributeRangeList.add(mrcmAttributeRange);
     attributeIdToMRCMAttributeRangeMap.put(
         mrcmAttributeRange.getReferencedComponentId(), mrcmAttributeRange);
   }
@@ -472,14 +462,11 @@ public class SnomedInMemoryRepresentation {
     ArrayList<SnomedReleaseVersion> supportedVersions = new ArrayList<>();
 
     // Read module ids from the module dependency refset.
-    Set<String> moduleSet = moduleIdToModuleDependencyMap.keySet();
+    Set<String> moduleSet = new TreeSet<>(moduleIdToModuleDependencyMap.keySet());
     log.debug("Found {} modules: {}", moduleSet.size(), moduleSet);
 
-    // Restrict processing to modules explicitly supported by this deployment profile. This avoids
-    // returning incidental module ids that may be present in RF2 but not supported by API logic.
-    // TODO: Re-evaluate this restriction against product requirements; relaxing it could expose
-    // additional module versions that are present in RF2 but not officially supported by API
-    // consumers.
+    // Only the International and German editions are supported as release versions.
+    // Preserve all loaded dependency modules; restrictedMode controls functionality separately.
     moduleSet.retainAll(SnomedReleaseVersionConstants.SUPPORTED_MODULES);
 
     // For each supported module, gather all effectiveTime values seen in module dependency rows.
@@ -767,47 +754,11 @@ public class SnomedInMemoryRepresentation {
   public List<Description> getDescriptionListByConceptIdSet(
       Set<String> conceptIdSet, SnomedReleaseVersion releaseVersion, boolean includeInactive) {
 
-    // Resolve modules relevant for the selected release version.
-    Map<String, String> relevantModules = releaseVersion.getRelevantModuleVersions();
-
-    // Pre-filter by concept id using the prepared concept-to-description index. This avoids a full
-    // scan over all descriptions.
-    List<Description> preFilteredDescriptionList = new ArrayList<>();
-    conceptIdSet.stream()
-        .forEach(
-            concept -> {
-              if (conceptIdToDescriptionMap.containsKey(concept)) {
-                preFilteredDescriptionList.addAll(conceptIdToDescriptionMap.get(concept));
-              }
-            });
+    List<Description> candidates =
+        conceptIdSet.stream().flatMap(id -> conceptIdToDescriptionMap.get(id).stream()).toList();
 
     List<Description> filteredAndOrderedDescriptionList =
-        preFilteredDescriptionList.stream()
-            // TODO: The concept-id containment check is currently redundant because the list is
-            // already pre-filtered by conceptIdToDescriptionMap; keep commented until this query
-            // path is refactored.
-            // Restrict to modules in scope for the selected release version.
-            .filter(description -> relevantModules.containsKey(description.getModuleId()))
-            // Keep description versions visible at release time.
-            .filter(
-                description -> {
-                  String module = description.getModuleId();
-                  long version = Long.parseLong(relevantModules.get(module));
-                  return description.getEffectiveTime() <= version;
-                })
-            // Reduce historical versions: latest entry per description id wins.
-            .sorted(Comparator.comparing(Description::getEffectiveTime))
-            .collect(
-                Collectors.toMap(
-                    Description::getId, // Key extraction.
-                    obj -> obj, // Value mapping.
-                    (existing, replacement) -> replacement // On collision, keep the latest entry.
-                    ))
-            .values()
-            .stream()
-            // Apply active/inactive filter.
-            .filter(concept -> concept.isActive() || (!concept.isActive() && includeInactive))
-            .toList();
+        filterByReleaseVersion(candidates, releaseVersion, includeInactive);
 
     if (log.isDebugEnabled()) {
       log.debug("Descriptions filtered and ordered for conceptIdSet {}: ", conceptIdSet);
@@ -841,47 +792,11 @@ public class SnomedInMemoryRepresentation {
   public List<Description> getDescriptionListByDescriptionIdSet(
       Set<String> descriptionIdSet, SnomedReleaseVersion releaseVersion, boolean includeInactive) {
 
-    // Resolve modules relevant for the selected release version.
-    Map<String, String> relevantModules = releaseVersion.getRelevantModuleVersions();
-
-    // Pre-filter by description id to keep subsequent stream processing limited to relevant
-    // candidates.
-    List<Description> preFilteredDescriptionList = new ArrayList<>();
-    descriptionIdSet.stream()
-        .forEach(
-            description -> {
-              if (descriptionIdToDescriptionMap.containsKey(description)) {
-                preFilteredDescriptionList.addAll(descriptionIdToDescriptionMap.get(description));
-              }
-            });
+    List<Description> candidates =
+        descriptionIdSet.stream().flatMap(id -> descriptionIdToDescriptionMap.get(id).stream()).toList();
 
     List<Description> filteredAndOrderedDescriptionList =
-        preFilteredDescriptionList.stream()
-            // TODO: The concept-id containment check is currently redundant because candidates are
-            // pre-filtered from descriptionIdToDescriptionMap; keep commented until query flow is
-            // consolidated.
-            // Keep only entries from modules relevant for this release version.
-            .filter(description -> relevantModules.containsKey(description.getModuleId()))
-            // Keep entries effective on or before the configured module version.
-            .filter(
-                description -> {
-                  String module = description.getModuleId();
-                  long version = Long.parseLong(relevantModules.get(module));
-                  return description.getEffectiveTime() <= version;
-                })
-            // Sort by effective time so the later map step keeps the latest entry per id.
-            .sorted(Comparator.comparing(Description::getEffectiveTime))
-            .collect(
-                Collectors.toMap(
-                    Description::getId, // Key extraction.
-                    obj -> obj, // Value mapping.
-                    (existing, replacement) -> replacement // On collision, keep the latest entry.
-                    ))
-            .values()
-            .stream()
-            // Apply active/inactive filter.
-            .filter(concept -> concept.isActive() || (!concept.isActive() && includeInactive))
-            .toList();
+        filterByReleaseVersion(candidates, releaseVersion, includeInactive);
 
     if (log.isDebugEnabled()) {
       filteredAndOrderedDescriptionList.stream()
@@ -1034,19 +949,14 @@ public class SnomedInMemoryRepresentation {
   public List<MrcmAttributeDomain> getMrcmAttributeDomainList(
       Set<String> attributeSet, SnomedReleaseVersion releaseVersion, boolean includeInactive) {
 
-    log.debug("etAttributeDomain({}, {}, {})", attributeSet, releaseVersion, includeInactive);
+    log.debug("getAttributeDomain({}, {}, {})", attributeSet, releaseVersion, includeInactive);
 
     List<MrcmAttributeDomain> preFilteredAttributeDomainList = new ArrayList<>();
 
     // Filter by attribute id.
-    attributeSet.stream()
-        .forEach(
-            attributeId -> {
-              if (attributeIdToMRCMAttributeDomainMap.containsKey(attributeId)) {
-                preFilteredAttributeDomainList.addAll(
-                    attributeIdToMRCMAttributeDomainMap.get(attributeId));
-              }
-            });
+    for (String attributeId : attributeSet) {
+      preFilteredAttributeDomainList.addAll(attributeIdToMRCMAttributeDomainMap.get(attributeId));
+    }
 
     // Reuse shared release-version filtering logic to avoid duplicating module/version/inactive
     // handling and latest-entry normalization.
@@ -1071,14 +981,9 @@ public class SnomedInMemoryRepresentation {
     List<MrcmAttributeRange> preFilteredAttributeRangeList = new ArrayList<>();
 
     // Filter by attribute id.
-    attributeSet.stream()
-        .forEach(
-            attributeId -> {
-              if (attributeIdToMRCMAttributeRangeMap.containsKey(attributeId)) {
-                preFilteredAttributeRangeList.addAll(
-                    attributeIdToMRCMAttributeRangeMap.get(attributeId));
-              }
-            });
+    for (String attributeId : attributeSet) {
+      preFilteredAttributeRangeList.addAll(attributeIdToMRCMAttributeRangeMap.get(attributeId));
+    }
 
     // Reuse shared release-version filtering logic to avoid duplicating module/version/inactive
     // handling and latest-entry normalization.
@@ -1133,7 +1038,7 @@ public class SnomedInMemoryRepresentation {
             .values()
             .stream()
             // Optionally include inactive entries.
-            .filter(entry -> entry.isActive() || (!entry.isActive() && includeInactive))
+            .filter(entry -> includeInactive || entry.isActive())
             .toList();
 
     // Debug logging of the final result set.
